@@ -1,7 +1,9 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import { DaariWordmark } from "@/components/daari-wordmark";
+import { LEGAL_LINKS } from "@/lib/site-config";
 
 export function SiteFooter() {
   return (
@@ -70,8 +72,24 @@ export function SiteFooter() {
           </div>
         </div>
 
+        {/* Footer Links & Legal Bar */}
+        <nav
+          aria-label="Footer Navigation"
+          className="w-full pt-6 pb-5 border-t border-border/40 dark:border-white/10 flex flex-wrap items-center justify-center gap-x-6 gap-y-2.5 text-xs font-mono uppercase tracking-wider text-zinc-600 dark:text-zinc-400"
+        >
+          {LEGAL_LINKS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className="hover:text-foreground transition-colors"
+            >
+              {item.label}
+            </Link>
+          ))}
+        </nav>
+
         {/* Bottom Legal Bar - Clean & Centered Copyright */}
-        <div className="w-full pt-6 border-t border-border/40 dark:border-white/10 flex items-center justify-center text-[11px] font-mono tracking-wider uppercase text-zinc-600 dark:text-zinc-500 text-center">
+        <div className="w-full pt-5 border-t border-border/40 dark:border-white/10 flex items-center justify-center text-[11px] font-mono tracking-wider uppercase text-zinc-600 dark:text-zinc-500 text-center">
           <div>
             © {new Date().getFullYear()} DAARI. ALL RIGHTS RESERVED.
           </div>

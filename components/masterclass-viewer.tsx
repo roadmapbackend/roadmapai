@@ -1,22 +1,27 @@
 "use client";
 
 import React, { useEffect, useState, useRef, useId } from "react";
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { 
-  Network, 
-  Code2, 
-  Copy, 
-  Check, 
-  Terminal, 
-  AlertTriangle, 
-  CheckCircle2, 
+import { LessonConceptGraph } from "@/components/lesson-concept-graph";
+import { parseStructuredLesson, type StructuredLesson } from "@/lib/curriculum-graph";
+import { cn } from "@/lib/utils";
+import {
+  Network,
+  Code2,
+  Copy,
+  Check,
+  Terminal,
+  AlertTriangle,
+  CheckCircle2,
   Sparkles,
   Layers,
   ChevronRight,
   ZoomIn,
   ZoomOut,
-  RotateCcw
+  RotateCcw,
+  ArrowUpRight,
 } from "@/components/ui/icons";
 
 declare global {
@@ -569,17 +574,363 @@ function TextWithMath({ text }: { text: string }) {
   );
 }
 
-export function MasterclassViewer({ 
+function StructuredLessonView({
+  lesson,
+  skillLevel,
+  dailyHours,
+  estimatedMinutes,
+  socraticHref,
+  onRetrievalPassed,
+}: {
+  lesson: StructuredLesson;
+  skillLevel?: string;
+  dailyHours?: number;
+  estimatedMinutes?: number;
+  socraticHref?: string;
+  onRetrievalPassed?: () => void;
+}) {
+  const [completionDraft, setCompletionDraft] = useState("");
+  const [completionRevealed, setCompletionRevealed] = useState(false);
+  const [selectedOption, setSelectedOption] = useState<string | null>(null);
+
+  const retrievalOptions = lesson.retrievalCheck.options ?? [];
+  const correctRetrievalOption = lesson.retrievalCheck.correctOption || retrievalOptions[0];
+  const hasAttemptedRetrieval = selectedOption !== null;
+  const isLikelyCorrect =
+    hasAttemptedRetrieval && retrievalOptions.length > 0 && selectedOption === correctRetrievalOption;
+
+  const handleSelectRetrieval = (opt: string) => {
+    setSelectedOption(opt);
+    if (opt === correctRetrievalOption) {
+      onRetrievalPassed?.();
+    }
+  };
+
+  return (
+    <div className="space-y-8 text-foreground font-sans">
+      {/* Pacing metadata strip */}
+      {(dailyHours || skillLevel || estimatedMinutes) && (
+        <div className="flex items-center justify-between flex-wrap gap-2 px-3.5 py-2 rounded-xl border border-border bg-muted/40 font-mono text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-foreground capitalize">
+              {skillLevel ? `${skillLevel} track` : "Personalized track"}
+            </span>
+            <span aria-hidden="true">/</span>
+            <span>{estimatedMinutes ? `~${estimatedMinutes} min study block` : "Focused study block"}</span>
+          </div>
+          {dailyHours && (
+            <span className="text-[11px] text-orange-600 dark:text-orange-400 font-semibold">
+              {dailyHours} hrs/day pace
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* 01 · Advance Organizer & Graph Anchor */}
+      <section className="space-y-3">
+        <div className="flex items-baseline gap-3">
+          <span className="font-serif text-3xl leading-none text-saffron">01</span>
+          <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+            ( Where this fits )
+          </span>
+        </div>
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight leading-snug text-foreground">
+          {lesson.advanceOrganizer.coreQuestion}
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div className="rounded-xl border border-border bg-muted/25 px-4 py-3 text-xs">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-600 dark:text-cyan-400 block mb-1">
+              Builds on
+            </span>
+            <span className="text-foreground font-medium">{lesson.advanceOrganizer.buildsOn}</span>
+          </div>
+          <div className="rounded-xl border border-border bg-muted/25 px-4 py-3 text-xs">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block mb-1">
+              Unlocks next
+            </span>
+            <span className="text-foreground font-medium">{lesson.advanceOrganizer.unlocks}</span>
+          </div>
+        </div>
+      </section>
+
+      {/* 02 · Refutation Hook (Tippett 2010; Sinatra et al. 2011) */}
+      <section className="pt-6 border-t border-border space-y-3">
+        <div className="flex items-baseline gap-3">
+          <span className="font-serif text-3xl leading-none text-saffron">02</span>
+          <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+            ( Common trap )
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="rounded-xl border border-rose-500/25 bg-rose-500/5 p-4 text-xs sm:text-[13px] space-y-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-rose-600 dark:text-rose-400 font-semibold block">
+              Intuitive misconception
+            </span>
+            <div className="text-foreground leading-relaxed">
+              <RenderRichText content={lesson.refutation.misconception} />
+            </div>
+          </div>
+          <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-4 text-xs sm:text-[13px] space-y-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-amber-600 dark:text-amber-400 font-semibold block">
+              Why it breaks
+            </span>
+            <div className="text-muted-foreground leading-relaxed">
+              <RenderRichText content={lesson.refutation.whyItBreaks} />
+            </div>
+          </div>
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4 text-xs sm:text-[13px] space-y-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-semibold block">
+              Accurate model
+            </span>
+            <div className="text-foreground leading-relaxed font-medium">
+              <RenderRichText content={lesson.refutation.accurateModel} />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 03 · Concreteness Fading + Interactive Stepped Concept Graph */}
+      <section className="pt-6 border-t border-border space-y-4">
+        <div className="flex items-baseline gap-3">
+          <span className="font-serif text-3xl leading-none text-saffron">03</span>
+          <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+            ( How it works )
+          </span>
+        </div>
+
+        {/* Stage A: Concrete Anchor */}
+        <div className="rounded-xl border-l-4 border-orange-500 bg-orange-500/5 px-4 py-3.5 text-sm leading-relaxed text-foreground">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-orange-600 dark:text-orange-400 block mb-1">
+            Concrete intuition
+          </span>
+          <RenderRichText content={lesson.concretenessFading.concreteAnchor} />
+        </div>
+
+        {/* Stage B: Stepped Novakian Concept Map (Zero Split-Attention) */}
+        <LessonConceptGraph graph={lesson.conceptGraph} />
+
+        {/* Stage C: Formal / Symbolic Rule & Key Invariants */}
+        <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground block">
+            Formal rule &amp; core invariants
+          </span>
+          <div className="text-sm text-muted-foreground leading-relaxed">
+            <RenderRichText content={lesson.concretenessFading.formalRule} />
+          </div>
+          {lesson.concretenessFading.keyInvariants.length > 0 && (
+            <ul className="pt-2 border-t border-border space-y-1.5">
+              {lesson.concretenessFading.keyInvariants.map((inv, idx) => (
+                <li key={idx} className="flex items-start gap-2.5 text-xs sm:text-sm text-foreground">
+                  <CheckCircle2 className="size-4 text-emerald-500 shrink-0 mt-0.5" />
+                  <span>
+                    <TextWithMath text={inv} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      {/* 04 · Worked Example & Faded Completion (Sweller) */}
+      <section className="pt-6 border-t border-border space-y-4">
+        <div className="flex items-baseline gap-3">
+          <span className="font-serif text-3xl leading-none text-saffron">04</span>
+          <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+            ( Worked example &amp; your turn )
+          </span>
+        </div>
+        <div className="rounded-2xl border border-border bg-card p-5 space-y-4">
+          <div>
+            <h3 className="text-base font-bold text-foreground">{lesson.workedExample.title}</h3>
+            {lesson.workedExample.scenario && (
+              <p className="mt-1 text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                <TextWithMath text={lesson.workedExample.scenario} />
+              </p>
+            )}
+          </div>
+
+          <ol className="space-y-2.5">
+            {lesson.workedExample.walkthroughSteps.map((step, i) => (
+              <li key={i} className="rounded-xl border border-border/70 bg-muted/20 p-3.5 text-xs sm:text-sm">
+                <span className="font-mono text-[11px] font-semibold text-orange-600 dark:text-orange-400 block mb-1">
+                  {step.label}
+                </span>
+                <div className="text-foreground leading-relaxed">
+                  <RenderRichText content={step.detail} />
+                </div>
+              </li>
+            ))}
+          </ol>
+
+          {lesson.workedExample.completionPrompt && (
+            <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4 space-y-3">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-600 dark:text-cyan-400 font-semibold block">
+                Your turn — finish the final step
+              </span>
+              <p className="text-xs sm:text-sm text-foreground leading-relaxed">
+                <TextWithMath text={lesson.workedExample.completionPrompt} />
+              </p>
+              <textarea
+                rows={2}
+                value={completionDraft}
+                onChange={(e) => setCompletionDraft(e.target.value)}
+                placeholder="Jot down your prediction before checking..."
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs sm:text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-orange-500/50"
+              />
+              <div className="flex items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCompletionRevealed((v) => !v)}
+                  className="text-xs h-8"
+                >
+                  {completionRevealed ? "Hide solution" : "Compare with solution"}
+                </Button>
+              </div>
+              {completionRevealed && (
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs sm:text-sm text-foreground leading-relaxed">
+                  <strong className="font-mono text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block mb-1">
+                    Model step
+                  </strong>
+                  <RenderRichText content={lesson.workedExample.completionAnswer} />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 05 · Failure Modes */}
+      {lesson.pitfalls.length > 0 && (
+        <section className="pt-6 border-t border-border space-y-3">
+          <div className="flex items-baseline gap-3">
+            <span className="font-serif text-3xl leading-none text-saffron">05</span>
+            <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+              ( Where it breaks )
+            </span>
+          </div>
+          {lesson.pitfalls.map((p, idx) => (
+            <FailureModeCard
+              key={idx}
+              title={p.title}
+              context={p.symptom}
+              rootCause={p.rootCause}
+              mitigation={p.fix}
+            />
+          ))}
+        </section>
+      )}
+
+      {/* 06 · Inline Retrieval Check (Dunlosky et al. 2013) */}
+      <section className="pt-6 border-t border-border space-y-4">
+        <div className="flex items-baseline gap-3">
+          <span className="font-serif text-3xl leading-none text-saffron">06</span>
+          <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+            ( Quick check before moving on )
+          </span>
+        </div>
+
+        <div className="rounded-2xl border border-border bg-card p-5 space-y-4">
+          <p className="text-sm font-semibold text-foreground leading-relaxed">
+            <TextWithMath text={lesson.retrievalCheck.question} />
+          </p>
+
+          {retrievalOptions.length > 0 && (
+            <div className="space-y-2">
+              {retrievalOptions.map((opt) => {
+                const picked = selectedOption === opt;
+                const isBest = opt === correctRetrievalOption;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => handleSelectRetrieval(opt)}
+                    className={cn(
+                      "w-full text-left px-4 py-2.5 rounded-xl border text-xs sm:text-sm transition-colors cursor-pointer flex items-center justify-between gap-3",
+                      !hasAttemptedRetrieval && "border-border bg-background hover:border-orange-500/60",
+                      hasAttemptedRetrieval &&
+                        isBest &&
+                        "border-emerald-500 bg-emerald-500/10 text-foreground font-medium",
+                      hasAttemptedRetrieval &&
+                        picked &&
+                        !isBest &&
+                        "border-rose-500 bg-rose-500/10 text-foreground",
+                      hasAttemptedRetrieval && !picked && !isBest && "border-border/60 opacity-60"
+                    )}
+                  >
+                    <span>{opt}</span>
+                    {hasAttemptedRetrieval && isBest && <Check className="size-4 text-emerald-500 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {(hasAttemptedRetrieval || retrievalOptions.length === 0) && (
+            <div className="rounded-xl border border-border bg-muted/30 p-4 text-xs sm:text-sm space-y-2">
+              <p className="text-foreground leading-relaxed">
+                <strong className="font-mono text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block mb-1">
+                  {isLikelyCorrect ? "Reasoning holds" : "Key takeaway"}
+                </strong>
+                {lesson.retrievalCheck.expectedReasoning}
+              </p>
+              {lesson.retrievalCheck.misconceptionTrap && (
+                <p className="text-xs text-muted-foreground">
+                  <strong>Watch out:</strong> {lesson.retrievalCheck.misconceptionTrap}
+                </p>
+              )}
+            </div>
+          )}
+
+          {socraticHref && (
+            <div className="pt-2 flex items-center justify-between gap-3 flex-wrap border-t border-border">
+              <span className="text-xs text-muted-foreground">
+                Ready to defend your mental model against edge cases?
+              </span>
+              <Link href={socraticHref}>
+                <Button variant="orange" size="sm" className="gap-1.5 text-xs">
+                  <span>Test in Socratic Classroom</span>
+                  <ArrowUpRight className="size-3.5" />
+                </Button>
+              </Link>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function MasterclassViewer({
   markdown,
   skillLevel,
   dailyHours,
   estimatedMinutes,
-}: { 
+  socraticHref,
+  onRetrievalPassed,
+}: {
   markdown: string;
   skillLevel?: string;
   dailyHours?: number;
   estimatedMinutes?: number;
+  socraticHref?: string;
+  onRetrievalPassed?: () => void;
 }) {
+  const structured = parseStructuredLesson(markdown);
+  if (structured) {
+    return (
+      <StructuredLessonView
+        lesson={structured}
+        skillLevel={skillLevel}
+        dailyHours={dailyHours}
+        estimatedMinutes={estimatedMinutes}
+        socraticHref={socraticHref}
+        onRetrievalPassed={onRetrievalPassed}
+      />
+    );
+  }
   if (!markdown) {
     return (
       <div className="py-12 text-center text-xs font-mono text-muted-foreground">

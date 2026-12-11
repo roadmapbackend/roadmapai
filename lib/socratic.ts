@@ -4,6 +4,8 @@ export const MOVES = {
   predict: { label: "Predict", hint: "Commit to an outcome before you see it" },
   break: { label: "Break it", hint: "A case designed to break your own idea" },
   flaw: { label: "Spot the flaw", hint: "One mistake is hidden in an explanation" },
+  repair_map: { label: "Repair map", hint: "Fix a broken causal link in a mini concept graph" },
+  connect: { label: "Connect", hint: "Link this idea to earlier or later steps in your path" },
   teach: { label: "Teach it", hint: "Explain it to a confused beginner" },
   transfer: { label: "Transfer", hint: "Use the same idea somewhere unfamiliar" },
   probe: { label: "Probe", hint: "Follow one claim down to its cause" },
@@ -27,6 +29,24 @@ export interface Claim {
   text: string;
   status: "solid" | "shaky" | "wrong";
   note: string;
+}
+
+export interface MiniGraphEdge {
+  from: string;
+  to: string;
+  verb: string;
+  broken?: boolean;
+}
+
+export interface MiniGraph {
+  nodes: Array<{ id: string; label: string }>;
+  edges: MiniGraphEdge[];
+}
+
+export interface RemediationSuggestion {
+  needed: boolean;
+  title: string;
+  reason: string;
 }
 
 export interface SocraticState {

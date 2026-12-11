@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { saveRoadmapToSupabase } from "@/lib/supabase-roadmap";
 import { useCurrentUser } from "@/lib/use-current-user";
 import { usePageTransition } from "@/components/page-transition";
+import { GPayCheckoutSheet } from "@/components/billing/gpay-checkout-sheet";
+import { recommendTierForSchedule, ROADMAP_TIERS, type PaidRoadmapTier } from "@/lib/billing/tiers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NumberStepper } from "@/components/ui/number-stepper";
@@ -16,7 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { ArrowRight, Loader2 } from "@/components/ui/icons";
+import { ArrowRight, Loader2, ShieldCheck } from "@/components/ui/icons";
 import { showTelemetryToast } from "@/components/ui/telemetry-toast";
 
 export interface PathPreset {
@@ -40,19 +42,52 @@ export function CreateRoadmapDialog() {
   const user = useCurrentUser();
   const { transitionTo } = usePageTransition();
   const [open, setOpen] = useState(false);
+  const [step, setStep] = useState<"details" | "gpay">("details");
   const [subject, setSubject] = useState("");
   const [days, setDays] = useState(14);
   const [hours, setHours] = useState(2);
   const [skillLevel, setSkillLevel] = useState<SkillLevel>("intermediate");
+  const [priorKnowledge, setPriorKnowledge] = useState("");
   const [isBuilding, setIsBuilding] = useState(false);
 
+  const [freeAvailable, setFreeAvailable] = useState<boolean>(true);
+  const [freeTokens, setFreeTokens] = useState<number>(250_000);
+  const [unusedPaidOrder, setUnusedPaidOrder] = useState<{
+    id: string;
+    tier: PaidRoadmapTier;
+    token_budget: number;
+  } | null>(null);
+
   const userId = user?.id;
+
+  const refreshBillingState = useCallback(async () => {
+    if (!userId) return;
+    try {
+      const res = await fetch("/api/billing/status", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        freeRoadmapAvailable?: boolean;
+        freeRoadmapTokens?: number;
+        unusedPaidOrder?: { id: string; tier: PaidRoadmapTier; token_budget: number } | null;
+      };
+      if (typeof data.freeRoadmapAvailable === "boolean") {
+        setFreeAvailable(data.freeRoadmapAvailable);
+      }
+      if (typeof data.freeRoadmapTokens === "number") {
+        setFreeTokens(data.freeRoadmapTokens);
+      }
+      setUnusedPaidOrder(data.unusedPaidOrder ?? null);
+    } catch {
+      // non-fatal; server still enforces on submit
+    }
+  }, [userId]);
 
   useEffect(() => {
     const show = (preset: PathPreset) => {
       if (preset.subject) setSubject(preset.subject);
       if (preset.days) setDays(preset.days);
       if (preset.hours) setHours(preset.hours);
+      setStep("details");
       setOpen(true);
     };
 
@@ -86,26 +121,55 @@ export function CreateRoadmapDialog() {
     return () => window.removeEventListener(OPEN_EVENT, handleOpen);
   }, [userId, transitionTo]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    if (!open || !userId) return;
+    const raf = window.requestAnimationFrame(() => {
+      void refreshBillingState();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, userId, refreshBillingState]);
+
+  const buildRoadmap = async (paidOrderId: string | null = null) => {
     const cleanSubject = subject.trim();
     if (!cleanSubject || !userId || isBuilding) return;
 
     setIsBuilding(true);
     showTelemetryToast({
       type: "info",
-      title: "Building your path",
-      message: "Longer paths can take several minutes, so keep this tab open.",
+      title: "Mapping your path",
+      message: "Sequencing prerequisites and spaced checkpoints.",
     });
 
     try {
-      const result = await saveRoadmapToSupabase(userId, cleanSubject, days, hours, skillLevel);
+      const result = await saveRoadmapToSupabase(
+        userId,
+        cleanSubject,
+        days,
+        hours,
+        skillLevel,
+        priorKnowledge.trim(),
+        paidOrderId
+      );
       setOpen(false);
+      setStep("details");
       setSubject("");
+      setPriorKnowledge("");
+      setUnusedPaidOrder(null);
       transitionTo(`/workspace?id=${result.roadmap.id}`);
     } catch (err) {
       console.error("Creating the path failed:", err);
       const message = err instanceof Error ? err.message : "Something went wrong. Please try again.";
+      const needsPayment = /pay with google pay|payment|already been used|restricted/i.test(message);
+      if (needsPayment && !paidOrderId) {
+        setFreeAvailable(false);
+        setStep("gpay");
+        showTelemetryToast({
+          type: "info",
+          title: "Choose a roadmap tier",
+          message: "Complete a one-time Google Pay payment to generate this path.",
+        });
+        return;
+      }
       const isQuota =
         (err instanceof Error && err.name === "TokenQuotaExceededError") || /AI usage is used up|quota/i.test(message);
       if (isQuota) setOpen(false);
@@ -119,67 +183,144 @@ export function CreateRoadmapDialog() {
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subject.trim() || !userId || isBuilding) return;
+
+    if (unusedPaidOrder?.id) {
+      await buildRoadmap(unusedPaidOrder.id);
+      return;
+    }
+
+    if (!freeAvailable) {
+      setStep("gpay");
+      return;
+    }
+
+    await buildRoadmap(null);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setStep("details");
+      }}
+    >
       <DialogContent className="sm:max-w-md" role="dialog" aria-modal="true" aria-label="Start a path">
         <DialogHeader>
-          <DialogTitle>Start a path</DialogTitle>
-          <DialogDescription>What do you want to learn, and how much time do you have?</DialogDescription>
+          <DialogTitle>{step === "gpay" ? "Unlock roadmap with Google Pay" : "Start a path"}</DialogTitle>
+          <DialogDescription>
+            {step === "gpay"
+              ? "Pay once for this roadmap's token tier via Google Pay."
+              : "What do you want to learn, and how much time do you have?"}
+          </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-5 text-sm">
-          <label className="block">
-            <span className="mb-1.5 block font-medium">Subject</span>
-            <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Classical guitar" required autoFocus />
-          </label>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <span className="mb-1.5 block font-medium">Days</span>
-              <NumberStepper label="Days" value={days} onChange={setDays} min={1} max={90} />
-            </div>
-            <div>
-              <span className="mb-1.5 block font-medium">Hours a day</span>
-              <NumberStepper label="Hours a day" value={hours} onChange={setHours} min={0.5} max={12} step={0.5} />
-            </div>
-          </div>
-
-          <div>
-            <span className="mb-1.5 block font-medium">Where are you starting from?</span>
-            <CustomDropdown<SkillLevel>
-              value={skillLevel}
-              onChange={setSkillLevel}
-              accentColor="orange"
-              className="w-full"
-              triggerClassName="w-full h-10"
-              menuClassName="w-full"
-              options={[
-                { value: "beginner", label: "Beginner", sublabel: "New to this" },
-                { value: "intermediate", label: "Intermediate", sublabel: "I know the basics" },
-                { value: "advanced", label: "Advanced", sublabel: "I want the hard parts" },
-              ]}
+        {step === "gpay" ? (
+          <div className="mt-4">
+            <GPayCheckoutSheet
+              purpose="new_roadmap"
+              defaultTier={recommendTierForSchedule(days, hours)}
+              subjectLabel={`${days}-Day ${subject.trim()}`}
+              onCancel={() => setStep("details")}
+              onPaid={(paid) => {
+                void buildRoadmap(paid.internalOrderId);
+              }}
             />
           </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="mt-6 space-y-5 text-sm">
+            {unusedPaidOrder ? (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+                <ShieldCheck className="size-4 shrink-0" />
+                <span>
+                  Paid {ROADMAP_TIERS[unusedPaidOrder.tier]?.name || unusedPaidOrder.tier} pass ready (
+                  {unusedPaidOrder.token_budget.toLocaleString()} tokens).
+                </span>
+              </div>
+            ) : freeAvailable ? (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.07] px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+                <ShieldCheck className="size-4 shrink-0" />
+                <span>First roadmap is free ({freeTokens.toLocaleString()} tokens included).</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 rounded-xl border border-orange-500/35 bg-orange-500/[0.07] px-3 py-2 text-xs text-orange-700 dark:text-orange-300">
+                <ShieldCheck className="size-4 shrink-0" />
+                <span>Next step: pick a roadmap token tier and pay once via Google Pay.</span>
+              </div>
+            )}
 
-          <DialogFooter className="gap-2">
-            <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="orange" disabled={isBuilding} className="gap-2">
-              {isBuilding ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" />
-                  Building
-                </>
-              ) : (
-                <>
-                  Start
-                  <ArrowRight className="size-4" />
-                </>
-              )}
-            </Button>
-          </DialogFooter>
-        </form>
+            <label className="block">
+              <span className="mb-1.5 block font-medium">Subject</span>
+              <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Classical guitar" required autoFocus />
+            </label>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <span className="mb-1.5 block font-medium">Days</span>
+                <NumberStepper label="Days" value={days} onChange={setDays} min={1} max={90} />
+              </div>
+              <div>
+                <span className="mb-1.5 block font-medium">Hours a day</span>
+                <NumberStepper label="Hours a day" value={hours} onChange={setHours} min={0.5} max={12} step={0.5} />
+              </div>
+            </div>
+
+            <div>
+              <span className="mb-1.5 block font-medium">Where are you starting from?</span>
+              <CustomDropdown<SkillLevel>
+                value={skillLevel}
+                onChange={setSkillLevel}
+                accentColor="orange"
+                className="w-full"
+                triggerClassName="w-full h-10"
+                menuClassName="w-full"
+                options={[
+                  { value: "beginner", label: "Beginner", sublabel: "New to this" },
+                  { value: "intermediate", label: "Intermediate", sublabel: "I know the basics" },
+                  { value: "advanced", label: "Advanced", sublabel: "I want the hard parts" },
+                ]}
+              />
+            </div>
+
+            <label className="block">
+              <span className="mb-1.5 block font-medium">
+                What do you already know? <span className="font-normal text-muted-foreground">(optional)</span>
+              </span>
+              <Input
+                value={priorKnowledge}
+                onChange={(e) => setPriorKnowledge(e.target.value)}
+                placeholder="e.g. Know basic chords, want to focus on fingerpicking"
+              />
+            </label>
+
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="orange" disabled={isBuilding} className="gap-2">
+                {isBuilding ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    Building
+                  </>
+                ) : !freeAvailable && !unusedPaidOrder ? (
+                  <>
+                    Choose tier &amp; Pay with GPay
+                    <ArrowRight className="size-4" />
+                  </>
+                ) : (
+                  <>
+                    Start
+                    <ArrowRight className="size-4" />
+                  </>
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );

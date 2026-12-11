@@ -4,7 +4,14 @@ import { updateSession } from "@/lib/supabase/middleware";
 export async function middleware(request: NextRequest) {
   try {
     return await updateSession(request);
-  } catch (err) {
+  } catch {
+    const p = request.nextUrl.pathname;
+    if (p.startsWith("/workspace") || p.startsWith("/billing") || p.startsWith("/classroom")) {
+      const url = request.nextUrl.clone();
+      url.pathname = "/login";
+      url.searchParams.set("redirectedFrom", p + request.nextUrl.search);
+      return NextResponse.redirect(url);
+    }
     return NextResponse.next({ request });
   }
 }

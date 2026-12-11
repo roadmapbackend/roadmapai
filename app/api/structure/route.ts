@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readGeminiUsage } from "@/lib/usage";
+import { requireAuthAndQuota, recordServerTokenUsage } from "@/lib/server-auth";
+import {
+  assertSafeModelOutput,
+  assertSafeUserContent,
+  ContentPolicyError,
+  DIAMOND_SAFETY_MANDATE,
+  GEMINI_SAFETY_SETTINGS,
+} from "@/lib/security/safety";
 
 export const maxDuration = 60;
 
@@ -29,17 +37,50 @@ function cleanAndParseJson(raw: string): any {
 }
 
 export async function POST(req: NextRequest) {
+  let body: Record<string, unknown>;
   try {
-    const body = await req.json();
-    const { 
-      domain, 
-      dayNumber, 
-      dayTitle, 
-      dayDescription, 
-      dailyHours, 
-      learningObjectives, 
-      skillLevel 
-    } = body;
+    body = (await req.json()) as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+  }
+
+  const roadmapId = typeof body.roadmapId === "string" ? body.roadmapId.trim() : null;
+
+  try {
+    assertSafeUserContent({
+      domain: body.domain,
+      dayTitle: body.dayTitle,
+      dayDescription: body.dayDescription,
+      learningObjectives: body.learningObjectives,
+    });
+  } catch (err) {
+    if (err instanceof ContentPolicyError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 400 });
+    }
+    throw err;
+  }
+
+  const auth = await requireAuthAndQuota(1000, { req, eventType: "structure", roadmapId });
+  if (!auth.ok) return auth.response;
+
+  try {
+    const {
+      domain,
+      dayNumber,
+      dayTitle,
+      dayDescription,
+      dailyHours,
+      learningObjectives,
+      skillLevel,
+    } = body as {
+      domain?: string;
+      dayNumber?: number;
+      dayTitle?: string;
+      dayDescription?: string;
+      dailyHours?: number;
+      learningObjectives?: string[];
+      skillLevel?: string;
+    };
 
     const cleanDomain = (domain || "General").trim();
     const cleanTitle = (dayTitle || `Day ${dayNumber || 1}`).replace(/^Day\s+\d+:\s*/i, "").trim();
@@ -135,7 +176,9 @@ In JSON string values, avoid unescaped internal double quotes (use single quotes
                 "x-goog-api-key": googleApiKey,
               },
               body: JSON.stringify({
+                systemInstruction: { parts: [{ text: DIAMOND_SAFETY_MANDATE }] },
                 contents: [{ parts: [{ text: prompt }] }],
+                safetySettings: GEMINI_SAFETY_SETTINGS,
                 generationConfig: {
                   temperature: 0.3,
                   responseMimeType: "application/json",
@@ -147,10 +190,24 @@ In JSON string values, avoid unescaped internal double quotes (use single quotes
 
           if (res.ok) {
             const data = await res.json();
+            const blockReason = data?.promptFeedback?.blockReason;
+            const finishReason = data?.candidates?.[0]?.finishReason;
+            if (blockReason || finishReason === "SAFETY" || finishReason === "PROHIBITED_CONTENT") {
+              return NextResponse.json(
+                {
+                  error: "This request was blocked by Daari's safety policy. Please keep all topics clean and educational.",
+                  code: "CONTENT_POLICY_VIOLATION",
+                },
+                { status: 400 }
+              );
+            }
             const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
             if (rawText) {
               const parsed = cleanAndParseJson(rawText);
               if (parsed && Array.isArray(parsed.topics) && parsed.topics.length > 0) {
+                assertSafeModelOutput(parsed);
+                const usage = readGeminiUsage(data);
+                await recordServerTokenUsage(auth.supabase, auth.user.id, usage, "Agent 2: Daily Structure", auth.roadmapId);
                 return NextResponse.json({
                   topics: parsed.topics.map((t: any, idx: number) => ({
                     topic_number: idx + 1,
@@ -158,12 +215,15 @@ In JSON string values, avoid unescaped internal double quotes (use single quotes
                     description: t.description || `In-depth technical breakdown of ${cleanTitle}.`,
                     estimated_minutes: Number(t.estimated_minutes) || Math.floor(totalMinutes / parsed.topics.length),
                   })),
-                  usage: readGeminiUsage(data),
+                  usage,
                 });
               }
             }
           }
         } catch (modelErr) {
+          if (modelErr instanceof ContentPolicyError) {
+            return NextResponse.json({ error: modelErr.message, code: modelErr.code }, { status: 400 });
+          }
           console.warn(`[/api/structure] Model ${model} error:`, modelErr);
         }
       }

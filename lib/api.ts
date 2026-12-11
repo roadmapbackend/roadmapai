@@ -7,8 +7,8 @@ export async function fetchWithAuth(endpoint: string, options: RequestInit = {})
   try {
     const supabase = createClient();
     const { data: { session } } = await supabase.auth.getSession();
-    token = session?.access_token || (typeof window !== "undefined" ? localStorage.getItem("auth_token") : null);
-  } catch (authErr) {
+    token = session?.access_token ?? null;
+  } catch {
     // Session lookup notice
   }
 
@@ -24,8 +24,9 @@ export async function fetchWithAuth(endpoint: string, options: RequestInit = {})
       ...options,
       headers,
     });
-  } catch (networkErr: any) {
-    throw new Error(`Backend API at ${API_BASE_URL} unreachable: ${networkErr?.message || "connection refused"}`);
+  } catch (networkErr: unknown) {
+    const message = networkErr instanceof Error ? networkErr.message : "connection refused";
+    throw new Error(`Backend API at ${API_BASE_URL} unreachable: ${message}`);
   }
 
   if (!response.ok) {

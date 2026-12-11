@@ -4,6 +4,12 @@
  * authentic academic citations, and verified university courses for ANY topic or domain.
  */
 
+import {
+  serializeStructuredLesson,
+  type LessonConceptGraph,
+  type StructuredLesson,
+} from "@/lib/curriculum-graph";
+
 export interface LessonCitation {
   title: string;
   url?: string;
@@ -717,176 +723,188 @@ export function synthesizeResearchedLesson(
     estimatedMinutes?: number;
     dayNumber?: number;
     totalDays?: number;
+    prereqTitles?: string[];
+    nextTitles?: string[];
   }
 ): ResearchedLesson {
   const cleanTitle = topicTitle.replace(/^Topic\s+\d+:\s*/i, "").trim();
   const cleanDomain = domain.trim();
   const hours = Number(options?.dailyHours) || 2.0;
-  const level = (options?.skillLevel || "intermediate").toLowerCase();
   const minutes = Number(options?.estimatedMinutes) || Math.round((hours * 60) / 3);
-  const isLight = minutes < 25 && hours <= 1.0;
-  const isIntensive = minutes >= 40 || hours >= 2.5;
+  const isIntensive = minutes >= 55 || hours >= 3.0;
+  const level = (options?.skillLevel || "intermediate").toLowerCase();
   const isBeginner = level.includes("beginner");
   const isAdvanced = level.includes("advanced") || level.includes("expert");
+
+  const buildsOn =
+    options?.prereqTitles && options.prereqTitles.length > 0
+      ? options.prereqTitles.join(" + ")
+      : `Baseline intuition in ${cleanDomain}`;
+  const unlocks =
+    options?.nextTitles && options.nextTitles.length > 0
+      ? options.nextTitles.join(", ")
+      : `Applied mastery and troubleshooting in ${cleanDomain}`;
+
+  const buildConceptGraph = (subject: string, domainName: string): LessonConceptGraph => ({
+    title: `${subject} — Causal Mechanism Map`,
+    nodes: [
+      {
+        id: "n1",
+        label: "Initial State & Preconditions",
+        role: "input",
+        summary: `Verify baseline assumptions and constraints before applying ${subject}.`,
+      },
+      {
+        id: "n2",
+        label: subject.slice(0, 42),
+        role: "core",
+        summary: `The core mechanism transforming inputs into predictable state in ${domainName}.`,
+      },
+      {
+        id: "n3",
+        label: "Feedback & Invariant Check",
+        role: "process",
+        summary: "Observe measurable signals that confirm the mechanism holds under load.",
+      },
+      {
+        id: "n4",
+        label: "Edge-Case Breakdown",
+        role: "pitfall",
+        summary: "What breaks when timing, assumptions, or boundaries fail under stress.",
+      },
+      {
+        id: "n5",
+        label: "Reliable Mastery Output",
+        role: "outcome",
+        summary: `Repeatable execution of ${subject} even under shifting conditions.`,
+      },
+    ],
+    edges: [
+      { id: "e1", from: "n1", to: "n2", verb: "enables" },
+      { id: "e2", from: "n2", to: "n3", verb: "produces" },
+      { id: "e3", from: "n3", to: "n5", verb: "stabilizes" },
+      { id: "e4", from: "n2", to: "n4", verb: "breaks without" },
+    ],
+    steps: [
+      {
+        stepNumber: 1,
+        title: "Anchor preconditions first",
+        explanation: `Before executing ${subject}, check the starting state so downstream steps don't amplify hidden errors.`,
+        activeNodeIds: ["n1", "n2"],
+        activeEdgeIds: ["e1"],
+        probe: `What fails immediately if you skip verifying preconditions before ${subject}?`,
+      },
+      {
+        stepNumber: 2,
+        title: "Verify the invariant in motion",
+        explanation: `${subject} produces observable signals as it runs. Tracking those signals separates intentional control from guesswork.`,
+        activeNodeIds: ["n2", "n3", "n5"],
+        activeEdgeIds: ["e2", "e3"],
+      },
+      {
+        stepNumber: 3,
+        title: "Guard against the failure boundary",
+        explanation: "Without active feedback checks, edge cases compound silently until the whole workflow breaks.",
+        activeNodeIds: ["n2", "n4"],
+        activeEdgeIds: ["e4"],
+        probe: "Which early signal warns you before reaching this breakdown?",
+      },
+    ],
+    mapChallenge: {
+      prompt: `Which linking verb best describes how "Feedback & Invariant Check" connects to "Reliable Mastery Output" in ${subject}?`,
+      fromNodeId: "n3",
+      toNodeId: "n5",
+      options: ["stabilizes", "ignores", "replaces", "delays"],
+      correctOption: "stabilizes",
+      explanation: `Continuous feedback catches drift early and stabilizes ${subject} under changing conditions.`,
+    },
+  });
 
   // 1. Check if specialized profile matches
   const profile = matchDomainProfile(cleanTitle, cleanDomain);
 
   if (profile) {
     const codeData = profile.codeGenerator(cleanTitle, cleanDomain);
-    const concepts = profile.conceptsGenerator(cleanTitle, cleanDomain);
-    const failureList = profile.failureModes.map((f, i) => `${i + 1}. ${f}`).join("\n");
+    const parsedPitfalls = profile.failureModes.slice(0, 3).map((raw) => {
+      const m = raw.match(/\*\*([^*]+)\*\*:\s*(.*)/);
+      return {
+        title: m ? m[1] : "Operational Failure Mode",
+        symptom: m ? m[2] : raw,
+        rootCause: `Missing boundary verification or timing drift while executing ${cleanTitle}.`,
+        fix: `Anchor ${cleanTitle} to an explicit observable check before scaling speed or complexity.`,
+      };
+    });
 
-    let markdown = "";
-    if (isLight) {
-      markdown = `# ${cleanTitle}
-
-## 1. Quick Intuition & Mental Model
-${isBeginner ? `Think of **${cleanTitle}** in **${cleanDomain}** as establishing a predictable contract before any work begins.` : `In **${cleanDomain}**, **${cleanTitle}** establishes the core state transitions required for deterministic operation.`}
-
-${topicDesc ? `> **Objective:** ${topicDesc}\n` : ""}
-${concepts}
-
-## 2. Core Execution Flow
-
-\`\`\`mermaid
-graph TD
-  subgraph Pipeline["Operational Pipeline"]
-    A("1. Precondition Audit"):::teal --> B("2. Execute Core State"):::sky
-    B --> C("3. Verify Output Invariant"):::indigo
-  end
-
-  classDef teal fill:#042f2e,stroke:#14b8a6,stroke-width:2px,color:#ccfbf1,rx:18px,ry:18px
-  classDef sky fill:#082f49,stroke:#0ea5e9,stroke-width:2px,color:#e0f2fe,rx:18px,ry:18px
-  classDef indigo fill:#1e1b4b,stroke:#6366f1,stroke-width:2px,color:#e0e7ff,rx:18px,ry:18px
-\`\`\`
-
-## 3. High-Priority Failure Trap
-${profile.failureModes.slice(0, 2).map((f, i) => `* **Trap ${i + 1}**: ${f}`).join("\n")}
-
-## 4. Rapid Self-Check
-* What is the single condition that would invalidate this protocol in production?`;
-    } else if (isIntensive) {
-      markdown = `# ${cleanTitle}
-
-## 1. First-Principles Foundations & Formal Invariants
-
-${isAdvanced ? `A rigorous institutional treatment of **${cleanTitle}** in **${cleanDomain}** requires isolating governing mathematical and architectural invariants before evaluating execution performance.` : `In this intensive module on **${cleanDomain}**, we deconstruct the mechanics and theoretical guarantees behind **${cleanTitle}**.`}
-
-${topicDesc ? `> **Comprehensive Objective:** ${topicDesc}\n` : ""}
-${concepts}
-
-### Governing Invariant Matrix
-| Property | Benchmark Requirement | Violation Symptom | Remediation Pathway |
-| :--- | :--- | :--- | :--- |
-| **Deterministic Consistency** | Zero state drift under load | Latency spikes & uncommitted state | Distributed two-phase barrier |
-| **Resource Isolation** | Strict memory & execution quota | OOM or thread starvation | Non-blocking backpressure pool |
-| **Telemetry Fidelity** | Microsecond assertion logging | Silent regression | Continuous invariant probes |
-
----
-
-## 2. Deep System Architecture & Multi-Stage Topology
-
-To guarantee high-throughput reliability, the operational lifecycle of **${cleanTitle}** is structured into a fault-tolerant state machine:
-
-\`\`\`mermaid
-graph TD
-  subgraph AuditPlane["Stage 1: Pre-Flight Invariant Verification"]
-    A1("Input Telemetry Stream"):::cyan --> A2("Boundary Invariant Gate"):::cyan
-    A2 --> A3("Quorum & Resource Checkpoint"):::cyan
-  end
-
-  subgraph ExecPlane["Stage 2: Deterministic State Transformation"]
-    B1("State Machine Dispatch"):::teal --> B2("${cleanTitle} Execution Kernel"):::teal
-    B2 --> B3("Intermediate State Replicated Commit"):::teal
-  end
-
-  subgraph TelemetryPlane["Stage 3: Diagnostics & Active Probing"]
-    C1("Continuous Invariant Assertion"):::indigo --> C2("Boundary Anomaly Detector"):::indigo
-    C2 --> C3("Fault-Isolated Production Output"):::indigo
-  end
-
-  A3 --> B1
-  B3 --> C1
-
-  classDef cyan fill:#082f49,stroke:#38bdf8,stroke-width:2px,color:#f0f9ff,rx:18px,ry:18px
-  classDef teal fill:#042f2e,stroke:#14b8a6,stroke-width:2px,color:#ccfbf1,rx:18px,ry:18px
-  classDef indigo fill:#1e1b4b,stroke:#818cf8,stroke-width:2px,color:#e0e7ff,rx:18px,ry:18px
-\`\`\`
-
-### Detailed Operational Checklist
-1. **Pre-Execution Diagnostic Audit**: Formally verify all operational prerequisites, input tolerances, and system calibrations.
-2. **Deterministic State Transformation**: Ensure state modifications are atomic, isolated, and idempotent across network latency or process interruptions.
-3. **Telemetry & Boundary Probes**: Instrument continuous assertions and observability probes to capture runtime anomalies at minimum latency.
-4. **Active Fault Enclosure**: Contain anomalies within local supervisor trees to prevent cascading partition failures.
-
----
-
-## 3. Production Failure Modes & Industrial Case Studies
-
-${failureList}
-
-### Defensive Mitigation & Recovery Runbook
-* **Automated Rollback Trigger**: Any invariant failure persisting $> 500\\text{ms}$ initiates immediate state preservation and routing diversion.
-* **Partition Resilience**: Nodes unable to establish local quorum downgrade to read-only replica status immediately.
-
----
-
-## 4. Socratic First-Principles Diagnostic & Mastery Verification
-
-1. **Invariant Inversion**: If the primary governing invariant of **${cleanTitle}** were violated under peak stress, what would be the earliest measurable signature?
-2. **Scalability Trade-Off**: What fundamental physical or algorithmic constraint dictates when this approach transitions from optimal to unviable in **${cleanDomain}**?
-3. **Adversarial Edge Test**: Describe how this architecture behaves under sudden $10\\times$ volume spikes accompanied by partial network partition.`;
-    } else {
-      markdown = `# ${cleanTitle}
-
-## 1. Executive Concept & Foundational Invariants
-
-In this module on **${cleanDomain}**, we deconstruct the core mechanisms governing **${cleanTitle}**.
-
-${topicDesc ? `> **Module Objective:** ${topicDesc}\n` : ""}
-${concepts}
-
-## 2. In-Depth Operational & Technical Breakdown
-
-Mastery in **${cleanTitle}** requires moving beyond abstract definitions to the deterministic state machine under the hood.
-
-\`\`\`mermaid
-graph TD
-  subgraph ArchitectureFlow["Operational Lifecycle"]
-    S1("Input Verification"):::sky --> S2("${cleanTitle} Core Execution"):::teal
-    S2 --> S3("Telemetry & Invariant Assertion"):::indigo
-  end
-
-  classDef sky fill:#082f49,stroke:#0ea5e9,stroke-width:2px,color:#e0f2fe,rx:18px,ry:18px
-  classDef teal fill:#042f2e,stroke:#14b8a6,stroke-width:2px,color:#ccfbf1,rx:18px,ry:18px
-  classDef indigo fill:#1e1b4b,stroke:#6366f1,stroke-width:2px,color:#e0e7ff,rx:18px,ry:18px
-\`\`\`
-
-### Implementation Checklist
-- **Precondition Verification**: Formally identify all boundary invariants, quorum requirements, and resource limits before initiating execution.
-- **State Transition Determinism**: Ensure state modifications are atomic, isolated, and idempotent across network latency or process interruptions.
-- **Telemetry & Boundary Probes**: Instrument continuous assertions and observability probes to capture runtime anomalies at minimum latency.
-
-## 3. Real-World Production Failure Modes & Traps
-
-${failureList}
-
-## 4. Socratic First-Principles Diagnostic
-
-1. **Boundary Challenge**: What happens when an edge condition occurs concurrently with unexpected node or network failure in **${cleanTitle}**?
-2. **First-Principles Invariant**: Formulate why this approach was invented over simpler naive solutions, and identify its primary theoretical trade-off.`;
-    }
+    const structured: StructuredLesson = {
+      version: 2,
+      advanceOrganizer: {
+        coreQuestion: `How does ${cleanTitle} maintain predictable behavior in ${cleanDomain} when conditions shift?`,
+        buildsOn,
+        unlocks,
+      },
+      refutation: {
+        misconception: `Many learners treat ${cleanTitle} as a static checklist or memorize surface steps without tracking underlying invariants.`,
+        whyItBreaks: `When edge conditions or pressure hit in ${cleanDomain}, memorized steps break down because the causal constraints have changed.`,
+        accurateModel: `${cleanTitle} works as a closed feedback loop: verify preconditions, execute the core transition, and assert the governing invariant.`,
+      },
+      concretenessFading: {
+        concreteAnchor: topicDesc || `Think of ${cleanTitle} like an air-traffic handoff: every transfer requires explicit confirmation before releasing control.`,
+        formalRule: profile.conceptsGenerator(cleanTitle, cleanDomain).replace(/```mermaid[\s\S]*?```/g, "").trim(),
+        keyInvariants: [
+          `Verify preconditions before triggering ${cleanTitle}`,
+          "Track intermediate feedback signals rather than waiting for final failure",
+          "Isolate boundary failures before they cascade",
+        ],
+      },
+      conceptGraph: buildConceptGraph(cleanTitle, cleanDomain),
+      workedExample: {
+        title: codeData.title,
+        scenario: `Walk through a concrete execution of ${cleanTitle} in ${cleanDomain}.`,
+        walkthroughSteps: [
+          { label: "1. Establish baseline", detail: "Set explicit initial parameters and boundary thresholds." },
+          { label: "2. Run core mechanism", detail: `Apply ${cleanTitle} deterministically and capture intermediate state.` },
+          { label: "3. Verify invariant", detail: "Confirm the expected output matches the governing invariant." },
+          ...(isIntensive
+            ? [
+                { label: "4. Stress boundary conditions", detail: `Test ${cleanTitle} under elevated load, timing skew, or adversarial inputs.` },
+                { label: "5. Instrument recovery", detail: "Add automated rollback or fault-isolation checks so partial failures stay bounded." },
+              ]
+            : []),
+        ],
+        completionPrompt: `If an unexpected interruption occurs mid-execution during step 2 of ${cleanTitle}, what single check should happen before retrying?`,
+        completionAnswer: "Check idempotency / current state so retrying neither duplicates side effects nor corrupts invariants.",
+      },
+      pitfalls: parsedPitfalls,
+      retrievalCheck: {
+        question: `Why must ${cleanTitle} verify its governing invariant before committing or advancing to the next stage?`,
+        options: [
+          "To catch silent state drift before errors compound downstream",
+          "To eliminate the need for any preconditions",
+          "To avoid tracking failure modes altogether",
+        ],
+        expectedReasoning: "Verifying the invariant early stops silent errors from cascading into harder-to-debug downstream failures.",
+        misconceptionTrap: "Assuming surface execution without verification equals reliable mastery.",
+      },
+    };
 
     return {
       topic_id: topicId,
-      content_markdown: markdown,
+      content_markdown: serializeStructuredLesson(structured, cleanTitle),
       practical_examples: [
         {
           language: profile.codeLang,
           title: codeData.title,
           code: codeData.code,
         },
+        ...(isIntensive
+          ? [
+              {
+                language: "markdown",
+                title: `Extended ${minutes}-Min Stress-Test & Benchmark Lab: ${cleanTitle}`,
+                code: `### Extended Studio Lab (${hours} hrs/day track)\n1. Implement the core mechanism above without looking at the reference.\n2. Inject a simulated boundary failure (e.g., dropped message, delayed signal, or skewed input).\n3. Measure recovery latency and confirm every invariant holds after recovery.`,
+              },
+            ]
+          : []),
       ],
       citations: profile.citations,
       recommended_courses: profile.courses,
@@ -969,172 +987,93 @@ ${failureList}
     code: `### 🎯 Deliberate Practice Protocol: ${extractedSubject}\n\n#### Phase 1: Setup & Mental Baseline (5 mins)\n- Check your posture, grip, equipment, or baseline environment.\n- Review today's specific mechanical target: Focus on **${extractedSubject}**.\n\n#### Phase 2: Slow-Motion Precision Drills (15 mins)\n- Execute the primary technique at 50% normal speed, focusing on perfect mechanics.\n- Repetitions: 3 sets of 10 controlled repetitions with 30s rest.\n- Form Cue: Stop immediately if technique degrades due to fatigue.\n\n#### Phase 3: Speed Ramp & Pressure Testing (10 mins)\n- Increase execution speed to 90-100% while maintaining form.\n- Self-audit: Mark successful vs flawed repetitions. Target 85%+ clean completion.`
   };
 
-  let nicheMarkdown = "";
-
-  if (isLight) {
-    nicheMarkdown = `# ${extractedSubject}
-
-## 1. Quick Intuition & Mental Model
-
-${isBeginner ? `In everyday terms, **${extractedSubject}** in **${cleanDomain}** establishes the core foundational habit that everything else builds upon.` : `In **${cleanDomain}**, **${extractedSubject}** defines the primary execution pattern required for consistent, high-level performance.`}
-
-${topicDesc ? `> **Core Focus:** ${topicDesc}\n` : ""}
-- **Primary Goal**: Rapidly master the baseline technique without forming bad amateur habits.
-- **Key Takeaway**: Always verify foundational setup before attempting maximum-speed execution.
-
-## 2. Core Execution Flow
-
-\`\`\`mermaid
-graph TD
-  subgraph LightFlow["Fast-Track Execution Flow"]
-    Step1("1. Posture & Setup"):::orange --> Step2("2. ${extractedSubject} Execution"):::cyan
-    Step2 --> Step3("3. Self-Check & Verification"):::emerald
-  end
-
-  classDef orange fill:#1c1917,stroke:#f97316,stroke-width:2px,color:#ffedd5,rx:18px,ry:18px
-  classDef cyan fill:#082f49,stroke:#38bdf8,stroke-width:2px,color:#f0f9ff,rx:18px,ry:18px
-  classDef emerald fill:#022c22,stroke:#34d399,stroke-width:2px,color:#f0fdf4,rx:18px,ry:18px
-\`\`\`
-
-## 3. High-Priority Trap & Mitigation
-* **Superficial Rushing**: Rushing into high-speed execution before muscle memory and mechanics are locked in.
-* *Mitigation*: Spend the first 5 minutes of every session at half speed verifying clean form.
-
-## 4. Rapid Self-Assessment
-1. What is the single most common mistake practitioners make when first practicing **${extractedSubject}**?`;
-  } else if (isIntensive) {
-    nicheMarkdown = `# ${extractedSubject}
-
-## 1. First-Principles Foundations & Core Mental Model
-
-In **${cleanDomain}**, mastering **${extractedSubject}** demands a precise understanding of its core mechanics, execution windows, and deliberate practice routines.
-
-${topicDesc ? `> **Comprehensive Masterclass Objective:** ${topicDesc}\n` : ""}
-
-### Key Pillars of Mastery
-1. **Mechanical Precision**: Clean execution of fundamental movements or steps without unnecessary tension or wasted effort.
-2. **Environmental Adaptability**: Adapting your execution smoothly when conditions change or unexpected friction arises.
-3. **Continuous Feedback**: Maintaining active self-awareness to catch and correct subtle flaws before they become engrained habits.
-
----
-
-## 2. Systematic Workflow & Execution Architecture
-
-To guarantee consistency, the practice and performance lifecycle of **${extractedSubject}** is structured into a progressive three-stage pipeline:
-
-\`\`\`mermaid
-graph TD
-  subgraph PrepPlane["1. Preparation & Alignment"]
-    I1("Baseline Assessment"):::orange --> I2("${extractedSubject} Setup Checklist"):::orange
-    I2 --> I3("Pre-Execution Mental Cue"):::orange
-  end
-
-  subgraph ExecPlane["2. Deliberate Execution"]
-    E1("Controlled Rhythm"):::cyan --> E2("Core ${extractedSubject} Technique"):::cyan
-    E2 --> E3("Mid-Execution Calibration"):::cyan
-  end
-
-  subgraph ReviewPlane["3. Review & Consolidation"]
-    T1("Performance Self-Audit"):::emerald --> T2("Isolate Flaws & Adjust"):::emerald
-    T2 --> T3("Consolidate Muscle Memory"):::emerald
-  end
-
-  I3 --> E1
-  E3 --> T1
-
-  classDef orange fill:#1c1917,stroke:#f97316,stroke-width:2px,color:#ffedd5,rx:18px,ry:18px
-  classDef cyan fill:#082f49,stroke:#38bdf8,stroke-width:2px,color:#f0f9ff,rx:18px,ry:18px
-  classDef emerald fill:#022c22,stroke:#34d399,stroke-width:2px,color:#f0fdf4,rx:18px,ry:18px
-\`\`\`
-
----
-
-## 3. Step-by-Step Practical Blueprint
-
-1. **Pre-Execution Check**: Verify all initial conditions, equipment, posture, and environmental factors for ${extractedSubject}.
-2. **Deliberate Repetitions**: Execute focused, high-attention repetitions, paying close attention to sensory and visual feedback.
-3. **Stress & Speed Ramping**: Gradually introduce speed, volume, or resistance to build resilience under pressure.
-4. **Correction Loop**: When an error occurs, pause immediately, identify the root cause, and perform 3 slow, perfect repetitions to reset.
-
----
-
-## 4. Common Pitfalls & High-Pressure Blunders
-
-Failure Mode 1: Compounding Form Breakdown Under Fatigue
-* **Context**: Continuing to practice after physical or mental fatigue sets in during ${cleanDomain} sessions.
-* **Root Cause**: Ego-driven volume over quality, training sloppy repetitions into muscle memory.
-* **Mitigation**: Set strict time boundaries and terminate drills as soon as form drops below 85% precision.
-
-Failure Mode 2: Rushing the Intermediate Progression
-* **Context**: Skipping foundational drills to attempt flashy or advanced techniques prematurely.
-* **Root Cause**: Impatience and lack of structured benchmarks.
-* **Mitigation**: Require a verified streak of 10 consecutive clean executions before advancing difficulty.
-
-Failure Mode 3: Blind Repetition Without Active Evaluation
-* **Context**: Putting in mindless hours without diagnosing mistakes.
-* **Root Cause**: Equating time spent with skill improvement.
-* **Mitigation**: Keep a short post-session practice log noting 1 breakthrough and 1 friction point.
-
----
-
-## 5. Socratic Diagnostic & Scenario Self-Check
-
-1. **Self-Assessment Checkpoint**: What is the primary indicator that your execution of **${extractedSubject}** is breaking down under pressure?
-2. **Recovery Protocol**: If you make an unforced blunder during a high-stakes moment in **${cleanDomain}**, what is your immediate mental reset routine?`;
-  } else {
-    nicheMarkdown = `# ${extractedSubject}
-
-## 1. Intuitive Introduction & Core Principles
-
-In **${cleanDomain}**, mastering **${extractedSubject}** requires understanding the foundational mechanics, common patterns, and practical execution standards.
-
-${topicDesc ? `> **Core Objective:** ${topicDesc}\n` : ""}
-
-\`\`\`mermaid
-graph TD
-  subgraph ExecutionFlow["Core Practice & Execution Workflow"]
-    S1("1. Preparation & Setup"):::sky --> S2("2. ${extractedSubject} Core Technique"):::teal
-    S2 --> S3("3. Performance Audit & Feedback"):::indigo
-  end
-
-  classDef sky fill:#082f49,stroke:#0ea5e9,stroke-width:2px,color:#e0f2fe,rx:18px,ry:18px
-  classDef teal fill:#042f2e,stroke:#14b8a6,stroke-width:2px,color:#ccfbf1,rx:18px,ry:18px
-  classDef indigo fill:#1e1b4b,stroke:#6366f1,stroke-width:2px,color:#e0e7ff,rx:18px,ry:18px
-\`\`\`
-
-### Governing Principles of ${extractedSubject}
-1. **Consistency Over Speed**: Flawless mechanics at moderate speed always outperform sloppy speed in ${cleanDomain}.
-2. **Deliberate Feedback**: Every practice repetition must have an explicit self-check to prevent bad habits from taking root.
-3. **Composure Under Friction**: Developing mental calm allows you to make clean tactical adjustments when mistakes happen.
-
-## 2. Practical Execution Guidelines
-
-1. **Pre-Execution Check**: Ensure your setup, posture, and focus are fully dialed in before initiating **${extractedSubject}**.
-2. **Active Execution**: Focus your attention on one key mechanical cue at a time rather than trying to fix everything simultaneously.
-3. **Post-Repetition Review**: Immediately evaluate whether the repetition met your target standard.
-
-## 3. High-Priority Pitfalls & How to Avoid Them
-
-Failure Mode 1: Unconscious Form Drift
-* **Context**: Slowly slipping into inefficient habits over prolonged practice sessions.
-* **Root Cause**: Lack of intermittent reference checks against expert demonstration models.
-* **Mitigation**: Record video or perform regular checkpoint audits against reference standards.
-
-Failure Mode 2: Over-Correcting on Small Errors
-* **Context**: Completely overhauling your technique after a single minor mistake.
-* **Root Cause**: Panic and lack of baseline confidence.
-* **Mitigation**: Adjust only one minor parameter at a time and test across 5 repetitions.
-
-## 4. Socratic Self-Check
-
-1. What single mechanical habit in **${extractedSubject}** gives you the highest return on investment for your practice time?
-2. How do you distinguish between temporary fatigue and a fundamental flaw in your technique?`;
-  }
+  const structured: StructuredLesson = {
+    version: 2,
+    advanceOrganizer: {
+      coreQuestion: `What mechanism makes ${extractedSubject} work reliably in ${cleanDomain}, and when does it fail?`,
+      buildsOn,
+      unlocks,
+    },
+    refutation: {
+      misconception: `People often assume practicing ${extractedSubject} faster or repeating steps blindly builds mastery.`,
+      whyItBreaks: "Blind speed locks in subtle form or logic errors that collapse as soon as complexity or pressure increases.",
+      accurateModel: `Mastery in ${extractedSubject} comes from isolating the core causal link, verifying feedback at slow speed, and scaling only after invariants hold.`,
+    },
+    concretenessFading: {
+      concreteAnchor:
+        topicDesc ||
+        `Start with a single slow, controlled example of ${extractedSubject} where you can observe every cause-and-effect transition directly.`,
+      formalRule: `In ${cleanDomain}, ${extractedSubject} follows three invariants: verify preconditions, execute one clean transition at a time, and audit feedback immediately.`,
+      keyInvariants: [
+        "Consistency at controlled pace beats sloppy speed",
+        "Every action requires an immediate feedback check",
+        "Correct root causes rather than surface symptoms",
+      ],
+    },
+    conceptGraph: buildConceptGraph(extractedSubject, cleanDomain),
+    workedExample: {
+      title: `Guided Walkthrough: ${extractedSubject}`,
+      scenario: `Applying ${extractedSubject} step-by-step in ${cleanDomain}.`,
+      walkthroughSteps: [
+        { label: "1. Setup & Alignment", detail: `Verify baseline conditions before starting ${extractedSubject}.` },
+        { label: "2. Controlled Execution", detail: "Run the core step focusing on one primary cue." },
+        { label: "3. Immediate Audit", detail: "Compare actual outcome against expected feedback." },
+        ...(isIntensive
+          ? [
+              { label: "4. Speed & Complexity Ramp", detail: `Push ${extractedSubject} toward realistic speed or constraints while logging where accuracy first slips.` },
+              { label: "5. Cross-Context Transfer", detail: "Test the exact mechanism in an unfamiliar variation to confirm deep transfer." },
+            ]
+          : []),
+      ],
+      completionPrompt: `You notice your results in ${extractedSubject} drifting midway through step 2. What is your next move?`,
+      completionAnswer: "Pause, slow down to isolate which precondition slipped, and complete 3 clean controlled repetitions before resuming pace.",
+    },
+    pitfalls: [
+      {
+        title: "Form Drift Under Fatigue or Speed",
+        symptom: `Accuracy in ${extractedSubject} drops sharply after initial success.`,
+        rootCause: "Increasing pace before feedback checks are automated.",
+        fix: "Cap sets at high precision and reset at half-speed whenever error rate rises.",
+      },
+      ...(isIntensive
+        ? [
+            {
+              title: "Skipping Intermediate Diagnostics",
+              symptom: `Failures in ${extractedSubject} surface only at the end of a long sequence.`,
+              rootCause: "Waiting for final outcomes instead of checking intermediate invariants.",
+              fix: "Insert a midpoint verification check after each phase before ramping difficulty.",
+            },
+          ]
+        : []),
+    ],
+    retrievalCheck: {
+      question: `When an error shows up in ${extractedSubject}, why is slowing down and checking preconditions better than repeating at full speed?`,
+      options: [
+        "Full speed hides all preconditions automatically",
+        "Slowing down isolates the broken causal link instead of reinforcing the error",
+        "Errors disappear if you increase repetition volume",
+      ],
+      correctOption: "Slowing down isolates the broken causal link instead of reinforcing the error",
+      expectedReasoning: "Deliberate slow checks expose which link in the mechanism broke so you repair the cause rather than drilling the mistake.",
+      misconceptionTrap: "Equating high volume or speed with deliberate skill acquisition.",
+    },
+  };
 
   return {
     topic_id: topicId,
-    content_markdown: nicheMarkdown,
-    practical_examples: [nicheCode],
+    content_markdown: serializeStructuredLesson(structured, extractedSubject),
+    practical_examples: [
+      nicheCode,
+      ...(isIntensive
+        ? [
+            {
+              language: "markdown",
+              title: `Extended ${minutes}-Min Mastery & Transfer Drill: ${extractedSubject}`,
+              code: `### Extended Practice Block (${hours} hrs/day track)\n1. Execute 3 controlled diagnostic cycles of ${extractedSubject} and record exact failure points.\n2. Introduce one realistic constraint or edge condition and verify your recovery protocol.\n3. Summarize the causal rule in your own words without checking notes.`,
+            },
+          ]
+        : []),
+    ],
     citations: nicheCitations,
     recommended_courses: nicheCourses,
   };

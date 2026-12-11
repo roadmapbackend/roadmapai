@@ -1,6 +1,13 @@
 import { createClient } from "@/lib/supabase/client";
 import { synthesizeResearchedLesson } from "@/lib/knowledge-engine";
 import { NO_USAGE, addUsage, parseUsage, totalTokens, type TokenUsage } from "@/lib/usage";
+import {
+  sanitizeConceptGraph,
+  type ConceptNodeType,
+  type RoadmapConceptEdge,
+  type RoadmapConceptGraph,
+  type RoadmapConceptMeta,
+} from "@/lib/curriculum-graph";
 
 export interface SupabaseTopic {
   id: string;
@@ -11,6 +18,7 @@ export interface SupabaseTopic {
   description: string;
   estimated_minutes: number;
   status: "not_started" | "in_progress" | "completed";
+  concept_type?: ConceptNodeType;
 }
 
 export interface SupabaseDay {
@@ -473,8 +481,24 @@ export function getDomainTopicsForDay(
   // Stage 4: Intensive Synthesis & Benchmarking (if commitment >= 3.0 hrs/day)
   if (dailyHours >= 3.0) {
     topicPool.push({
-      title: `${primaryConcept}: Advanced Benchmarks & Synthesis Capstone`,
+      title: `${primaryConcept}: Advanced Benchmarks & Synthesis Lab`,
       desc: `Comprehensive end-to-end integration, performance benchmarking, and mastery verification in ${cleanDomain}.`,
+    });
+  }
+
+  // Stage 5: Cross-Topic Transfer & Deliberate Drills (if commitment >= 5.0 hrs/day)
+  if (dailyHours >= 5.0) {
+    topicPool.push({
+      title: `${primaryConcept}: Transfer Scenarios & Stress Testing`,
+      desc: `Applying ${primaryConcept} to unfamiliar constraints and diagnosing cascading edge cases.`,
+    });
+  }
+
+  // Stage 6: Extended Studio Capstone (if commitment >= 8.0 hrs/day)
+  if (dailyHours >= 8.0) {
+    topicPool.push({
+      title: `${primaryConcept}: Full-Day Capstone & Retrieval Review`,
+      desc: `Synthesizing the full day's mechanisms with spaced retrieval checks and production verification.`,
     });
   }
 
@@ -687,9 +711,16 @@ export async function getRoadmapById(roadmapId: string) {
       topics: topicsByDay[d.id] || [],
     }));
 
+    const existingGraph = roadmap.metadata?.concept_graph as RoadmapConceptGraph | undefined;
+    const conceptGraph =
+      existingGraph && Array.isArray(existingGraph.edges) && existingGraph.edges.length > 0
+        ? existingGraph
+        : buildFallbackConceptGraph(structuredDays);
+
     return {
       roadmap,
       days: structuredDays,
+      conceptGraph,
     };
   } catch (err) {
     console.warn("getRoadmapById exception:", err);
@@ -808,6 +839,76 @@ export function buildSampleDays(roadmap: RoadmapSummary): SupabaseDay[] {
   });
 }
 
+/** Builds a valid prerequisite DAG for legacy/demo/fallback roadmaps */
+export function buildFallbackConceptGraph(days: Array<{ day_number: number; topics: Array<{ id: string; topic_number: number; title: string }> }>): RoadmapConceptGraph {
+  const orderedIds: string[] = [];
+  const edges: RoadmapConceptEdge[] = [];
+  const nodeMeta: Record<string, RoadmapConceptMeta> = {};
+  const spacedCheckpoints: number[] = [];
+
+  for (let dIdx = 0; dIdx < days.length; dIdx++) {
+    const day = days[dIdx];
+    const topics = day.topics || [];
+    const isCheckpointDay = day.day_number >= 4 && day.day_number % 3 === 0;
+    if (isCheckpointDay) spacedCheckpoints.push(day.day_number);
+
+    topics.forEach((t, tIdx) => {
+      orderedIds.push(t.id);
+      const conceptType: ConceptNodeType =
+        isCheckpointDay && tIdx === topics.length - 1
+          ? "synthesis"
+          : tIdx === 0
+          ? "mental_model"
+          : tIdx === topics.length - 1 && topics.length > 2
+          ? "pitfall"
+          : "mechanic";
+
+      nodeMeta[t.id] = {
+        topicKey: t.id,
+        conceptType,
+      };
+
+      if (tIdx > 0) {
+        edges.push({
+          id: `e-${topics[tIdx - 1].id}-${t.id}`,
+          fromId: topics[tIdx - 1].id,
+          toId: t.id,
+          relation: "builds_on",
+          rationale: "Applies the day's mental model in practice",
+        });
+      } else if (dIdx > 0) {
+        const prevDayTopics = days[dIdx - 1].topics || [];
+        const prevAnchor = prevDayTopics[prevDayTopics.length - 1] ?? prevDayTopics[0];
+        if (prevAnchor) {
+          edges.push({
+            id: `e-${prevAnchor.id}-${t.id}`,
+            fromId: prevAnchor.id,
+            toId: t.id,
+            relation: "prerequisite_for",
+            rationale: `Day ${days[dIdx - 1].day_number} unlocks Day ${day.day_number}`,
+          });
+        }
+      }
+
+      if (conceptType === "synthesis" && dIdx >= 2) {
+        const earlierDayTopics = days[dIdx - 2].topics || [];
+        const earlierTopic = earlierDayTopics[0];
+        if (earlierTopic) {
+          edges.push({
+            id: `e-synth-${earlierTopic.id}-${t.id}`,
+            fromId: earlierTopic.id,
+            toId: t.id,
+            relation: "synthesizes",
+            rationale: `Spaced synthesis from Day ${days[dIdx - 2].day_number}`,
+          });
+        }
+      }
+    });
+  }
+
+  return sanitizeConceptGraph(orderedIds, edges, nodeMeta, spacedCheckpoints);
+}
+
 /** Rough size of planning one day, only to check there is room for it */
 const PLAN_TOKENS_PER_DAY = 1500;
 
@@ -816,43 +917,135 @@ export async function saveRoadmapToSupabase(
   domain: string,
   totalDays: number,
   dailyHours: number,
-  skillLevel: string = "intermediate"
+  skillLevel: string = "intermediate",
+  priorKnowledge: string = "",
+  orderId: string | null = null
 ) {
-  // Check there is room before starting; what it really used is recorded at the end
-  await assertUserTokenBudget(userId, totalDays * PLAN_TOKENS_PER_DAY);
   let planUsage = NO_USAGE;
 
   const supabase = createClient();
   const archetype = classifyDomain(domain);
 
-  // 1. Insert into roadmaps table using canonical columns and storing extended attributes in metadata
-  const { data: roadmap, error: rErr } = await supabase
-    .from("roadmaps")
-    .insert({
-      user_id: userId,
-      title: `${totalDays}-Day Intensive: ${domain}`,
-      domain_context: domain,
-      total_days: totalDays,
-      daily_hours_commitment: dailyHours,
-      skill_level: skillLevel,
-      status: "active",
-      metadata: {
-        domain_archetype: archetype,
-        is_pinned: false,
-        progress_percentage: 0.0,
-        last_accessed_at: new Date().toISOString(),
-      },
-    })
-    .select()
-    .single();
+  // 1. Try unified AI Curriculum DAG Planner first (/api/roadmap/plan)
+  let plannedDays: Array<{
+    day_number: number;
+    title: string;
+    description: string;
+    learning_objectives: string[];
+    topics?: Array<{
+      topic_number: number;
+      topic_key: string;
+      title: string;
+      description: string;
+      estimated_minutes: number;
+      concept_type?: ConceptNodeType;
+      key_takeaway?: string;
+    }>;
+  }> = [];
+  let plannedGraph: RoadmapConceptGraph | null = null;
 
-  if (rErr || !roadmap) {
-    throw new Error(rErr?.message || "Failed to create roadmap in Supabase");
+  if (typeof window !== "undefined") {
+    try {
+      const planRes = await fetch("/api/roadmap/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ domain, totalDays, dailyHours, skillLevel, priorKnowledge, orderId }),
+      });
+      if (planRes.status === 400) {
+        const errData = await planRes.json().catch(() => ({}));
+        if (errData.code === "CONTENT_POLICY_VIOLATION") {
+          const policyErr = new Error(
+            errData.error || "Please keep all learning subjects safe, clean, and educational."
+          );
+          policyErr.name = "ContentPolicyViolationError";
+          throw policyErr;
+        }
+      }
+      if (planRes.status === 402 || planRes.status === 429) {
+        const errData = await planRes.json().catch(() => ({}));
+        throw new TokenQuotaExceededError(
+          errData.error || "Please unlock a roadmap tier with Google Pay to continue.",
+          0,
+          0
+        );
+      }
+      if (planRes.ok) {
+        const planData = await planRes.json();
+        if (Array.isArray(planData.days) && planData.days.length > 0) {
+          plannedDays = planData.days;
+          plannedGraph = planData.conceptGraph ?? null;
+          planUsage = addUsage(planUsage, parseUsage(planData.usage));
+        }
+      }
+    } catch (err) {
+      if (err instanceof TokenQuotaExceededError) throw err;
+      if (err instanceof Error && err.name === "ContentPolicyViolationError") throw err;
+      console.debug("AI DAG planner notice (falling back to structured pipeline):", err);
+    }
   }
 
-  // 2. Generate structured days universally using schema-safe columns
-  const domainDays = generateDomainDays(domain, totalDays);
-  const daysToInsert = domainDays.map((d) => ({
+  // 2. Provision roadmap server-side (claims free first roadmap slot or redeems verified GPay order)
+  const metadataPayload = {
+    domain_archetype: archetype,
+    is_pinned: false,
+    progress_percentage: 0.0,
+    last_accessed_at: new Date().toISOString(),
+    prior_knowledge: priorKnowledge || undefined,
+  };
+
+  let roadmap: any = null;
+  if (typeof window !== "undefined") {
+    const provRes = await fetch("/api/roadmap/provision", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        domain,
+        totalDays,
+        dailyHours,
+        skillLevel,
+        metadata: metadataPayload,
+        orderId,
+        initialTokensUsed: totalTokens(planUsage),
+      }),
+    });
+    const provData = await provRes.json().catch(() => ({}));
+    if (provRes.status === 402 || provRes.status === 429) {
+      throw new TokenQuotaExceededError(
+        provData.error || "Please unlock a roadmap tier with Google Pay to continue.",
+        0,
+        0
+      );
+    }
+    if (!provRes.ok || !provData.roadmap) {
+      throw new Error(provData.error || "Failed to provision roadmap.");
+    }
+    roadmap = provData.roadmap;
+  } else {
+    const { data, error: rErr } = await supabase
+      .from("roadmaps")
+      .insert({
+        user_id: userId,
+        title: `${totalDays}-Day Intensive: ${domain}`,
+        domain_context: domain,
+        total_days: totalDays,
+        daily_hours_commitment: dailyHours,
+        skill_level: skillLevel,
+        status: "active",
+        metadata: metadataPayload,
+      })
+      .select()
+      .single();
+    if (rErr || !data) {
+      throw new Error(rErr?.message || "Failed to create roadmap in Supabase");
+    }
+    roadmap = data;
+  }
+
+  const roadmapId = String(roadmap.id);
+
+  // 3. Prepare days (AI DAG plan or template fallback)
+  const sourceDays = plannedDays.length > 0 ? plannedDays : generateDomainDays(domain, totalDays);
+  const daysToInsert = sourceDays.map((d) => ({
     roadmap_id: roadmap.id,
     day_number: d.day_number,
     title: d.title,
@@ -871,37 +1064,75 @@ export async function saveRoadmapToSupabase(
     throw new Error(dErr?.message || "Failed to create roadmap days in Supabase");
   }
 
-  // 3. Bulk insert structured topics for ALL days upfront into Supabase
-  const allTopicRecords = [];
-  for (const day of insertedDays) {
-    const topicsForThisDay = await fetchDayTopicsWithAgent2(
-      domain,
-      dailyHours,
-      day.day_number,
-      day.title,
-      day.learning_objectives,
-      day.description,
-      skillLevel,
-      (usage) => {
-        planUsage = addUsage(planUsage, usage);
+  // 4. Bulk insert topics (already planned by DAG, or parallel Agent 2 fallback)
+  const allTopicRecords: Array<{
+    day_id: string;
+    roadmap_id: string;
+    topic_number: number;
+    title: string;
+    description: string;
+    estimated_minutes: number;
+    status: string;
+    _topicKey: string;
+  }> = [];
+
+  if (plannedDays.length > 0 && plannedDays.every((d) => Array.isArray(d.topics) && d.topics.length > 0)) {
+    for (const day of insertedDays) {
+      const plannedDay = plannedDays.find((pd) => pd.day_number === day.day_number);
+      for (const t of plannedDay?.topics ?? []) {
+        allTopicRecords.push({
+          day_id: day.id,
+          roadmap_id: roadmap.id,
+          topic_number: t.topic_number,
+          title: t.title,
+          description: t.description,
+          estimated_minutes: t.estimated_minutes,
+          status: day.day_number === 1 && t.topic_number === 1 ? "in_progress" : "not_started",
+          _topicKey: t.topic_key,
+        });
       }
-    );
-    for (const t of topicsForThisDay) {
-      allTopicRecords.push({
-        day_id: day.id,
-        roadmap_id: roadmap.id,
-        topic_number: t.topic_number,
-        title: t.title,
-        description: t.description,
-        estimated_minutes: t.estimated_minutes,
-        status: day.day_number === 1 && t.topic_number === 1 ? "in_progress" : "not_started",
+    }
+  } else {
+    // Fallback: batch Agent 2 calls in parallel groups of 4
+    for (let i = 0; i < insertedDays.length; i += 4) {
+      const batch = insertedDays.slice(i, i + 4);
+      const batchResults = await Promise.all(
+        batch.map((day) =>
+          fetchDayTopicsWithAgent2(
+            domain,
+            dailyHours,
+            day.day_number,
+            day.title,
+            day.learning_objectives,
+            day.description,
+            skillLevel,
+            (usage) => {
+              planUsage = addUsage(planUsage, usage);
+            }
+          )
+        )
+      );
+      batch.forEach((day, bIdx) => {
+        for (const t of batchResults[bIdx]) {
+          allTopicRecords.push({
+            day_id: day.id,
+            roadmap_id: roadmap.id,
+            topic_number: t.topic_number,
+            title: t.title,
+            description: t.description,
+            estimated_minutes: t.estimated_minutes,
+            status: day.day_number === 1 && t.topic_number === 1 ? "in_progress" : "not_started",
+            _topicKey: `d${day.day_number}-t${t.topic_number}`,
+          });
+        }
       });
     }
   }
 
+  const dbTopicPayload = allTopicRecords.map(({ _topicKey, ...rest }) => rest);
   const { data: insertedTopics, error: topErr } = await supabase
     .from("roadmap_topics")
-    .insert(allTopicRecords)
+    .insert(dbTopicPayload)
     .select()
     .order("topic_number", { ascending: true });
 
@@ -909,8 +1140,15 @@ export async function saveRoadmapToSupabase(
     console.error("Error bulk-inserting topics to Supabase:", topErr);
   }
 
+  // Map topic_key ("d1-t1") -> real Supabase topic UUID so edges reference persisted topic IDs
+  const dayNumberById = new Map<string, number>();
+  insertedDays.forEach((d: any) => dayNumberById.set(d.id, d.day_number));
+  const keyToRealId = new Map<string, string>();
   const topicsByDay: Record<string, SupabaseTopic[]> = {};
+
   (insertedTopics || []).forEach((t: any) => {
+    const dayNum = dayNumberById.get(t.day_id);
+    if (dayNum) keyToRealId.set(`d${dayNum}-t${t.topic_number}`, t.id);
     if (!topicsByDay[t.day_id]) topicsByDay[t.day_id] = [];
     topicsByDay[t.day_id].push({
       id: t.id,
@@ -924,7 +1162,67 @@ export async function saveRoadmapToSupabase(
     });
   });
 
-  // 4. Pre-populate lesson for the first topic of Day 1 in topic_lessons
+  // 5. Resolve & persist Concept Graph (metadata + optional roadmap_edges table)
+  const resolvedDays = insertedDays.map((d: any) => ({
+    id: d.id,
+    roadmap_id: d.roadmap_id,
+    day_number: d.day_number,
+    title: d.title,
+    description: d.description || "",
+    learning_objectives: d.learning_objectives || [],
+    status: d.status || "not_started",
+    topics: topicsByDay[d.id] || [],
+  }));
+
+  let finalGraph: RoadmapConceptGraph;
+  if (plannedGraph) {
+    const orderedIds = resolvedDays.flatMap((d) => d.topics.map((t) => t.id));
+    const resolvedEdges: RoadmapConceptEdge[] = plannedGraph.edges
+      .map((e) => {
+        const fromId = keyToRealId.get(e.fromId) ?? e.fromId;
+        const toId = keyToRealId.get(e.toId) ?? e.toId;
+        return { ...e, fromId, toId };
+      })
+      .filter((e) => orderedIds.includes(e.fromId) && orderedIds.includes(e.toId));
+
+    const resolvedMeta: Record<string, RoadmapConceptMeta> = {};
+    for (const [k, meta] of Object.entries(plannedGraph.nodeMeta)) {
+      const realId = keyToRealId.get(k) ?? k;
+      resolvedMeta[realId] = { ...meta, topicKey: realId };
+    }
+    finalGraph = sanitizeConceptGraph(orderedIds, resolvedEdges, resolvedMeta, plannedGraph.spacedCheckpoints);
+  } else {
+    finalGraph = buildFallbackConceptGraph(resolvedDays);
+  }
+
+  await supabase
+    .from("roadmaps")
+    .update({
+      metadata: {
+        ...(roadmap.metadata || {}),
+        concept_graph: finalGraph,
+      },
+    })
+    .eq("id", roadmap.id);
+
+  // Best-effort insert into roadmap_edges if migration is applied
+  if (finalGraph.edges.length > 0) {
+    try {
+      await supabase.from("roadmap_edges").insert(
+        finalGraph.edges.map((e) => ({
+          roadmap_id: roadmap.id,
+          from_topic_id: e.fromId,
+          to_topic_id: e.toId,
+          relation: e.relation,
+          rationale: e.rationale,
+        }))
+      );
+    } catch {
+      // non-fatal if table isn't created yet
+    }
+  }
+
+  // 6. Pre-populate lesson for Day 1 Topic 1
   const firstDay = insertedDays[0];
   const firstDayTopics = topicsByDay[firstDay.id] || [];
   if (firstDayTopics.length > 0) {
@@ -938,20 +1236,12 @@ export async function saveRoadmapToSupabase(
     });
   }
 
-  await consumeTokensInDb(userId, planUsage, "Agent 2: Daily Structure");
+  await consumeTokensInDb(userId, planUsage, "Agent 1+2: Curriculum DAG Planner");
 
   return {
     roadmap,
-    days: insertedDays.map((d: any) => ({
-      id: d.id,
-      roadmap_id: d.roadmap_id,
-      day_number: d.day_number,
-      title: d.title,
-      description: d.description || "",
-      learning_objectives: d.learning_objectives || [],
-      status: d.status || "not_started",
-      topics: topicsByDay[d.id] || [],
-    })),
+    days: resolvedDays,
+    conceptGraph: finalGraph,
   };
 }
 
@@ -1029,6 +1319,8 @@ export interface LessonFetchOptions {
   estimatedMinutes?: number;
   dayNumber?: number;
   totalDays?: number;
+  prereqTitles?: string[];
+  nextTitles?: string[];
 }
 
 export function generateDomainLesson(
@@ -1074,9 +1366,40 @@ export async function getOrSaveLessonFromSupabase(
             skillLevel: options.skillLevel,
             dayNumber: options.dayNumber,
             totalDays: options.totalDays,
+            prereqTitles: options.prereqTitles,
+            nextTitles: options.nextTitles,
           }),
         });
 
+        if (res.status === 400) {
+          const errData = await res.json().catch(() => ({}));
+          if (errData.code === "CONTENT_POLICY_VIOLATION") {
+            const policyErr = new Error(
+              errData.error || "Please keep all learning topics safe, clean, and educational."
+            );
+            policyErr.name = "ContentPolicyViolationError";
+            throw policyErr;
+          }
+        }
+        if (res.status === 429) {
+          const errData = await res.json().catch(() => ({}));
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("roadmap-token-quota-exceeded", {
+                detail: {
+                  currentUsed: errData.used ?? 0,
+                  maxLimit: errData.limit ?? 0,
+                  roadmapId: errData.roadmapId,
+                },
+              })
+            );
+          }
+          throw new TokenQuotaExceededError(
+            errData.error || "This roadmap's AI token budget is used up.",
+            errData.used ?? 0,
+            errData.limit ?? 250000
+          );
+        }
         if (res.ok) {
           const data = await res.json();
           if (
@@ -1165,9 +1488,40 @@ export async function getOrSaveLessonFromSupabase(
             skillLevel: options.skillLevel,
             dayNumber: options.dayNumber,
             totalDays: options.totalDays,
+            prereqTitles: options.prereqTitles,
+            nextTitles: options.nextTitles,
           }),
         });
 
+        if (res.status === 400) {
+          const errData = await res.json().catch(() => ({}));
+          if (errData.code === "CONTENT_POLICY_VIOLATION") {
+            const policyErr = new Error(
+              errData.error || "Please keep all learning topics safe, clean, and educational."
+            );
+            policyErr.name = "ContentPolicyViolationError";
+            throw policyErr;
+          }
+        }
+        if (res.status === 429) {
+          const errData = await res.json().catch(() => ({}));
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("roadmap-token-quota-exceeded", {
+                detail: {
+                  currentUsed: errData.used ?? 0,
+                  maxLimit: errData.limit ?? 0,
+                  roadmapId: errData.roadmapId,
+                },
+              })
+            );
+          }
+          throw new TokenQuotaExceededError(
+            errData.error || "This roadmap's AI token budget is used up.",
+            errData.used ?? 0,
+            errData.limit ?? 250000
+          );
+        }
         if (res.ok) {
           const data = await res.json();
           if (
@@ -1187,6 +1541,7 @@ export async function getOrSaveLessonFromSupabase(
         }
       }
     } catch (apiErr) {
+      if (apiErr instanceof TokenQuotaExceededError) throw apiErr;
       console.debug("/api/teach client notice (using synthesized knowledge engine):", apiErr);
     }
 
@@ -1215,6 +1570,8 @@ export async function getOrSaveLessonFromSupabase(
 
     return lessonToPersist;
   } catch (err) {
+    if (err instanceof TokenQuotaExceededError) throw err;
+    if (err instanceof Error && err.name === "ContentPolicyViolationError") throw err;
     console.warn("getOrSaveLessonFromSupabase notice (offline/fallback):", err);
     return fallbackLesson;
   }
@@ -1249,7 +1606,8 @@ export class TokenQuotaExceededError extends Error {
  */
 export async function assertUserTokenBudget(
   userId: string | undefined,
-  tokensNeeded: number = 1000
+  tokensNeeded: number = 1000,
+  roadmapId?: string | null
 ): Promise<{
   allowed: boolean;
   currentUsed: number;
@@ -1308,9 +1666,57 @@ export async function assertUserTokenBudget(
     };
   }
 
-  // 2. Authenticated User Check in Supabase DB
+  // 2. Authenticated User Check in Supabase DB (per-roadmap budget prioritized when roadmapId is provided)
   try {
     const supabase = createClient();
+
+    if (roadmapId && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(roadmapId)) {
+      const { data: rm, error: rmErr } = await supabase
+        .from("roadmaps")
+        .select("tokens_used, token_budget, tier")
+        .eq("id", roadmapId)
+        .eq("user_id", userId)
+        .maybeSingle();
+
+      if (!rmErr && rm && typeof rm.token_budget === "number") {
+        const rmUsed = Number(rm.tokens_used ?? 0);
+        const rmLimit = Number(rm.token_budget ?? 250000);
+        const rmTier = typeof rm.tier === "string" ? rm.tier : "free_trial";
+
+        if (rmLimit <= 0 || rmUsed + tokensNeeded > rmLimit) {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("roadmap-token-quota-exceeded", {
+                detail: {
+                  currentUsed: rmUsed,
+                  maxLimit: rmLimit,
+                  roadmapId,
+                  tier: rmTier,
+                },
+              })
+            );
+          }
+
+          throw new TokenQuotaExceededError(
+            `This roadmap's AI token budget is used up (${rmUsed.toLocaleString()} / ${rmLimit.toLocaleString()} tokens). Top up with Google Pay to continue.`,
+            rmUsed,
+            rmLimit,
+            "Top up via Google Pay",
+            rmTier
+          );
+        }
+
+        return {
+          allowed: true,
+          currentUsed: rmUsed,
+          maxLimit: rmLimit,
+          remaining: Math.max(0, rmLimit - rmUsed),
+          resetDate: "Per-roadmap budget",
+          tier: rmTier,
+        };
+      }
+    }
+
     const { data: budget, error: budgetError } = await supabase
       .from("token_budgets")
       .select("tokens_used_current_cycle, max_tokens_monthly, cycle_resets_at")
@@ -1330,7 +1736,7 @@ export async function assertUserTokenBudget(
     const isPro = profile?.subscription_tier === "pro" || budget?.max_tokens_monthly === 2500000;
     const userTier = isPro ? "Pro" : "Free";
     let currentUsed = budget?.tokens_used_current_cycle ?? 0;
-    let maxLimit = budget?.max_tokens_monthly ?? (isPro ? 2500000 : 250000);
+    const maxLimit = budget?.max_tokens_monthly ?? (isPro ? 2500000 : 250000);
     const now = new Date();
 
     let resetDate = budget?.cycle_resets_at
@@ -1345,11 +1751,10 @@ export async function assertUserTokenBudget(
           year: "numeric",
         });
 
-    // Check if cycle has expired (automatic monthly rollover)
+    // Check if cycle has expired (display 0 locally; server RPC rolls over atomically on write)
     if (budget?.cycle_resets_at) {
       const resetTime = new Date(budget.cycle_resets_at).getTime();
       if (now.getTime() >= resetTime) {
-        // Roll over billing cycle to 0
         const newResetDateIso = new Date(now.getTime() + 30 * 86400000).toISOString();
         currentUsed = 0;
         resetDate = new Date(newResetDateIso).toLocaleDateString("en-US", {
@@ -1357,15 +1762,6 @@ export async function assertUserTokenBudget(
           day: "numeric",
           year: "numeric",
         });
-
-        await supabase
-          .from("token_budgets")
-          .update({
-            tokens_used_current_cycle: 0,
-            cycle_resets_at: newResetDateIso,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("user_id", userId);
       }
     }
 
@@ -1417,34 +1813,15 @@ export async function assertUserTokenBudget(
   }
 }
 
-/** Adds what an AI call used to the person's monthly total */
+/** Notifies UI components that server-side AI usage has updated */
 export async function consumeTokensInDb(
-  userId: string | undefined,
+  _userId: string | undefined,
   usage: TokenUsage,
-  agentName: string
+  _agentName: string
 ): Promise<void> {
-  const tokens = totalTokens(usage);
-  if (tokens <= 0 || !userId || userId === "guest" || userId.startsWith("guest-") || userId.startsWith("local-")) return;
-
-  try {
-    const supabase = createClient();
-
-    const { error } = await supabase.rpc("increment_token_budget", { p_user_id: userId, p_tokens: tokens });
-    if (error) console.warn("Usage could not be recorded:", error.message);
-
-    const { error: logError } = await supabase.from("agent_execution_logs").insert({
-      user_id: userId,
-      agent_name: agentName,
-      prompt_tokens: usage.promptTokens,
-      completion_tokens: usage.completionTokens,
-      latency_ms: 0,
-      status: "success",
-    });
-    if (logError) console.debug("agent_execution_logs insert notice (non-fatal):", logError.message);
-
-    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("roadmap-tokens-updated"));
-  } catch (err) {
-    console.debug("consumeTokensInDb notice:", err);
+  if (totalTokens(usage) <= 0) return;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("roadmap-tokens-updated"));
   }
 }
 
@@ -1461,6 +1838,96 @@ export async function updateTopicStatusInSupabase(
       .eq("id", topicId);
   } catch (err) {
     console.debug("updateTopicStatusInSupabase notice:", err);
+  }
+}
+
+/**
+ * Splices a targeted 10-minute refresher node upstream of a topic when the Socratic AI
+ * detects a persistent misconception, and connects it into the roadmap's concept graph.
+ */
+export async function insertRemediationTopicInSupabase(
+  roadmapId: string,
+  targetTopicId: string,
+  title: string,
+  reason: string
+): Promise<{ id: string; title: string } | null> {
+  if (!roadmapId || !targetTopicId || targetTopicId.startsWith("guest-") || targetTopicId.startsWith("demo-")) {
+    return null;
+  }
+
+  try {
+    const supabase = createClient();
+    const { data: targetTopic } = await supabase
+      .from("roadmap_topics")
+      .select("id, day_id, roadmap_id, topic_number")
+      .eq("id", targetTopicId)
+      .maybeSingle();
+    if (!targetTopic) return null;
+
+    const { data: dayTopics } = await supabase
+      .from("roadmap_topics")
+      .select("topic_number")
+      .eq("day_id", targetTopic.day_id);
+
+    const maxNum = (dayTopics ?? []).reduce((m: number, r: any) => Math.max(m, Number(r.topic_number) || 0), 0);
+
+    const { data: inserted, error } = await supabase
+      .from("roadmap_topics")
+      .insert({
+        day_id: targetTopic.day_id,
+        roadmap_id: roadmapId,
+        topic_number: maxNum + 1,
+        title: `Refresher: ${title}`,
+        description: reason,
+        estimated_minutes: 10,
+        status: "in_progress",
+      })
+      .select("id, title")
+      .single();
+
+    if (error || !inserted) return null;
+
+    const { data: roadmap } = await supabase
+      .from("roadmaps")
+      .select("metadata")
+      .eq("id", roadmapId)
+      .maybeSingle();
+
+    const meta = (roadmap?.metadata ?? {}) as Record<string, any>;
+    const existingGraph = (meta.concept_graph ?? { edges: [], nodeMeta: {}, spacedCheckpoints: [], version: 2 }) as RoadmapConceptGraph;
+
+    const newEdge: RoadmapConceptEdge = {
+      id: `rem-${inserted.id}-${targetTopicId}`,
+      fromId: inserted.id,
+      toId: targetTopicId,
+      relation: "prerequisite_for",
+      rationale: reason.slice(0, 140),
+    };
+
+    const updatedGraph: RoadmapConceptGraph = {
+      ...existingGraph,
+      edges: [...(existingGraph.edges ?? []), newEdge],
+      nodeMeta: {
+        ...(existingGraph.nodeMeta ?? {}),
+        [inserted.id]: {
+          topicKey: inserted.id,
+          conceptType: "remediation",
+          isRemediation: true,
+          remediationForTopicId: targetTopicId,
+          keyTakeaway: reason,
+        },
+      },
+    };
+
+    await supabase
+      .from("roadmaps")
+      .update({ metadata: { ...meta, concept_graph: updatedGraph } })
+      .eq("id", roadmapId);
+
+    return inserted;
+  } catch (err) {
+    console.warn("insertRemediationTopicInSupabase notice:", err);
+    return null;
   }
 }
 

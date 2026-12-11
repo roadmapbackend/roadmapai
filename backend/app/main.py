@@ -9,13 +9,13 @@ app = FastAPI(
     description="Secure LangGraph & Supabase-powered Adaptive Learning Multi-Agent Backend"
 )
 
-# CORS Middleware configuration
+# Strict origin allowlist (no wildcard '*')
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "*"],
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)

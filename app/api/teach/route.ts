@@ -1,392 +1,594 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readGeminiUsage } from "@/lib/usage";
+import { generateJson } from "@/lib/gemini";
+import { requireAuthAndQuota, recordServerTokenUsage } from "@/lib/server-auth";
+import { assertSafeUserContent, ContentPolicyError } from "@/lib/security/safety";
 import { synthesizeResearchedLesson } from "@/lib/knowledge-engine";
+import {
+  serializeStructuredLesson,
+  type LessonConceptGraph,
+  type LessonGraphEdge,
+  type LessonGraphNode,
+  type LessonGraphStep,
+  type StructuredLesson,
+} from "@/lib/curriculum-graph";
 
 export const maxDuration = 60;
 
-function cleanAndParseJson(raw: string): any {
-  if (!raw) return null;
+const VALID_ROLES: LessonGraphNode["role"][] = ["core", "input", "process", "outcome", "pitfall"];
 
-  // 1. Direct parse attempt
-  try {
-    return JSON.parse(raw);
-  } catch {}
+const TEACH_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    advance_organizer: {
+      type: "OBJECT",
+      properties: {
+        core_question: { type: "STRING" },
+        builds_on: { type: "STRING" },
+        unlocks: { type: "STRING" },
+      },
+      required: ["core_question", "builds_on", "unlocks"],
+    },
+    refutation: {
+      type: "OBJECT",
+      properties: {
+        misconception: { type: "STRING" },
+        why_it_breaks: { type: "STRING" },
+        accurate_model: { type: "STRING" },
+      },
+      required: ["misconception", "why_it_breaks", "accurate_model"],
+    },
+    concreteness_fading: {
+      type: "OBJECT",
+      properties: {
+        concrete_anchor: { type: "STRING" },
+        formal_rule: { type: "STRING" },
+        key_invariants: { type: "ARRAY", items: { type: "STRING" } },
+      },
+      required: ["concrete_anchor", "formal_rule", "key_invariants"],
+    },
+    concept_graph: {
+      type: "OBJECT",
+      properties: {
+        title: { type: "STRING" },
+        nodes: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              id: { type: "STRING" },
+              label: { type: "STRING" },
+              role: { type: "STRING", enum: VALID_ROLES },
+              summary: { type: "STRING" },
+            },
+            required: ["id", "label", "role", "summary"],
+          },
+        },
+        edges: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              id: { type: "STRING" },
+              from: { type: "STRING" },
+              to: { type: "STRING" },
+              verb: { type: "STRING" },
+            },
+            required: ["id", "from", "to", "verb"],
+          },
+        },
+        steps: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              step_number: { type: "INTEGER" },
+              title: { type: "STRING" },
+              explanation: { type: "STRING" },
+              active_node_ids: { type: "ARRAY", items: { type: "STRING" } },
+              active_edge_ids: { type: "ARRAY", items: { type: "STRING" } },
+              probe: { type: "STRING" },
+            },
+            required: ["step_number", "title", "explanation", "active_node_ids", "active_edge_ids"],
+          },
+        },
+        map_challenge: {
+          type: "OBJECT",
+          properties: {
+            prompt: { type: "STRING" },
+            from_node_id: { type: "STRING" },
+            to_node_id: { type: "STRING" },
+            options: { type: "ARRAY", items: { type: "STRING" } },
+            correct_option: { type: "STRING" },
+            explanation: { type: "STRING" },
+          },
+          required: ["prompt", "from_node_id", "to_node_id", "options", "correct_option", "explanation"],
+        },
+      },
+      required: ["title", "nodes", "edges", "steps", "map_challenge"],
+    },
+    worked_example: {
+      type: "OBJECT",
+      properties: {
+        title: { type: "STRING" },
+        scenario: { type: "STRING" },
+        walkthrough_steps: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              label: { type: "STRING" },
+              detail: { type: "STRING" },
+            },
+            required: ["label", "detail"],
+          },
+        },
+        completion_prompt: { type: "STRING" },
+        completion_answer: { type: "STRING" },
+      },
+      required: ["title", "scenario", "walkthrough_steps", "completion_prompt", "completion_answer"],
+    },
+    pitfalls: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          title: { type: "STRING" },
+          symptom: { type: "STRING" },
+          root_cause: { type: "STRING" },
+          fix: { type: "STRING" },
+        },
+        required: ["title", "symptom", "root_cause", "fix"],
+      },
+    },
+    retrieval_check: {
+      type: "OBJECT",
+      properties: {
+        question: { type: "STRING" },
+        options: { type: "ARRAY", items: { type: "STRING" } },
+        correct_option: { type: "STRING" },
+        expected_reasoning: { type: "STRING" },
+        misconception_trap: { type: "STRING" },
+      },
+      required: ["question", "options", "correct_option", "expected_reasoning", "misconception_trap"],
+    },
+    practical_examples: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          language: { type: "STRING" },
+          title: { type: "STRING" },
+          code: { type: "STRING" },
+        },
+        required: ["language", "title", "code"],
+      },
+    },
+    citations: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          title: { type: "STRING" },
+          url: { type: "STRING" },
+          source_type: { type: "STRING" },
+          snippet: { type: "STRING" },
+        },
+        required: ["title", "url", "source_type", "snippet"],
+      },
+    },
+    recommended_courses: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          title: { type: "STRING" },
+          platform: { type: "STRING" },
+          url: { type: "STRING" },
+          level: { type: "STRING" },
+        },
+        required: ["title", "platform", "url", "level"],
+      },
+    },
+  },
+  required: [
+    "advance_organizer",
+    "refutation",
+    "concreteness_fading",
+    "concept_graph",
+    "worked_example",
+    "pitfalls",
+    "retrieval_check",
+    "practical_examples",
+    "citations",
+    "recommended_courses",
+  ],
+};
 
-  // 2. Extract outermost JSON object
-  const startIdx = raw.indexOf("{");
-  const endIdx = raw.lastIndexOf("}");
-  let candidate =
-    startIdx !== -1 && endIdx !== -1 && endIdx > startIdx
-      ? raw.slice(startIdx, endIdx + 1)
-      : raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+const str = (v: unknown, max = 1200) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
-  try {
-    return JSON.parse(candidate);
-  } catch {}
-
-  // 3. Fix unescaped LaTeX backslashes
-  try {
-    const escaped = candidate.replace(/\\(?!["\\/bfnrtu])/g, "\\\\");
-    return JSON.parse(escaped);
-  } catch {}
-
-  // 4. Robust Structural Field Extractor
-  // Successfully extracts content_markdown even if it contains internal unescaped quotes or raw control characters
-  try {
-    const startMd = candidate.indexOf('"content_markdown"');
-    if (startMd !== -1) {
-      const valStart = candidate.indexOf('"', startMd + 18) + 1;
-      const endMarkers = ['"practical_examples"', '"citations"', '"recommended_courses"'];
-      let minEnd = -1;
-      for (const m of endMarkers) {
-        const pos = candidate.indexOf(m, valStart);
-        if (pos !== -1 && (minEnd === -1 || pos < minEnd)) {
-          minEnd = pos;
-        }
-      }
-
-      let content_markdown = "";
-      if (minEnd !== -1) {
-        const lastQuote = candidate.lastIndexOf('"', minEnd - 1);
-        content_markdown = candidate.substring(valStart, lastQuote !== -1 ? lastQuote : minEnd);
-      } else {
-        content_markdown = candidate.substring(valStart, candidate.length - 1);
-      }
-
-      function extractArray(key: string) {
-        const idx = candidate.indexOf(`"${key}"`);
-        if (idx === -1) return [];
-        const arrStart = candidate.indexOf("[", idx);
-        if (arrStart === -1) return [];
-        let depth = 0;
-        let arrEnd = -1;
-        for (let i = arrStart; i < candidate.length; i++) {
-          if (candidate[i] === "[") depth++;
-          else if (candidate[i] === "]") {
-            depth--;
-            if (depth === 0) {
-              arrEnd = i;
-              break;
-            }
-          }
-        }
-        if (arrEnd !== -1) {
-          const arrStr = candidate.substring(arrStart, arrEnd + 1);
-          try {
-            return JSON.parse(arrStr);
-          } catch {
-            try {
-              const esc = arrStr.replace(/\\(?!["\\/bfnrtu])/g, "\\\\");
-              return JSON.parse(esc);
-            } catch {}
-          }
-        }
-        return [];
-      }
-
-      if (content_markdown && content_markdown.trim().length > 100) {
-        const unescapedMd = content_markdown
-          .replace(/\\n/g, "\n")
-          .replace(/\\r/g, "\r")
-          .replace(/\\t/g, "\t")
-          .replace(/\\"/g, '"');
-
-        return {
-          content_markdown: unescapedMd,
-          practical_examples: extractArray("practical_examples"),
-          citations: extractArray("citations"),
-          recommended_courses: extractArray("recommended_courses"),
-        };
-      }
-    }
-  } catch (err) {
-    console.warn("[/api/teach] Robust extraction notice:", err);
-  }
-
-  return null;
+interface TeachPayload {
+  structured: StructuredLesson;
+  practical_examples: Array<{ language: string; title: string; code: string }>;
+  citations: Array<{ title: string; url: string; source_type: string; snippet: string }>;
+  recommended_courses: Array<{ title: string; platform: string; url: string; level: string }>;
 }
 
+function validateTeachPayload(raw: unknown): TeachPayload | null {
+  const v = (raw ?? {}) as Record<string, unknown>;
+  const ao = (v.advance_organizer ?? {}) as Record<string, unknown>;
+  const ref = (v.refutation ?? {}) as Record<string, unknown>;
+  const cf = (v.concreteness_fading ?? {}) as Record<string, unknown>;
+  const cg = (v.concept_graph ?? {}) as Record<string, unknown>;
+  const we = (v.worked_example ?? {}) as Record<string, unknown>;
+  const rc = (v.retrieval_check ?? {}) as Record<string, unknown>;
+
+  if (!str(ao.core_question) || !str(ref.misconception) || !str(cf.concrete_anchor)) return null;
+  if (!Array.isArray(cg.nodes) || cg.nodes.length < 3 || !Array.isArray(cg.edges) || cg.edges.length < 2) {
+    return null;
+  }
+
+  const nodes: LessonGraphNode[] = cg.nodes.slice(0, 8).map((rn, idx) => {
+    const n = (rn ?? {}) as Record<string, unknown>;
+    return {
+      id: str(n.id, 20) || `n${idx + 1}`,
+      label: str(n.label, 60) || `Step ${idx + 1}`,
+      role: VALID_ROLES.includes(n.role as LessonGraphNode["role"]) ? (n.role as LessonGraphNode["role"]) : "process",
+      summary: str(n.summary, 280) || "",
+    };
+  });
+  const nodeIds = new Set(nodes.map((n) => n.id));
+
+  const edges: LessonGraphEdge[] = cg.edges
+    .map((re, idx) => {
+      const e = (re ?? {}) as Record<string, unknown>;
+      const from = str(e.from, 20);
+      const to = str(e.to, 20);
+      const verb = str(e.verb, 36);
+      if (!nodeIds.has(from) || !nodeIds.has(to) || from === to || !verb) return null;
+      return { id: str(e.id, 20) || `e${idx + 1}`, from, to, verb };
+    })
+    .filter((e): e is LessonGraphEdge => e !== null);
+
+  if (edges.length < 2) return null;
+  const edgeIds = new Set(edges.map((e) => e.id));
+
+  const steps: LessonGraphStep[] = (Array.isArray(cg.steps) ? cg.steps : []).slice(0, 6).map((rs, idx) => {
+    const s = (rs ?? {}) as Record<string, unknown>;
+    const activeNodes = (Array.isArray(s.active_node_ids) ? s.active_node_ids : [])
+      .map((id) => str(id, 20))
+      .filter((id) => nodeIds.has(id));
+    const activeEdges = (Array.isArray(s.active_edge_ids) ? s.active_edge_ids : [])
+      .map((id) => str(id, 20))
+      .filter((id) => edgeIds.has(id));
+    return {
+      stepNumber: idx + 1,
+      title: str(s.title, 90) || `Step ${idx + 1}`,
+      explanation: str(s.explanation, 420) || "",
+      activeNodeIds: activeNodes.length > 0 ? activeNodes : [nodes[Math.min(idx, nodes.length - 1)].id],
+      activeEdgeIds: activeEdges,
+      probe: str(s.probe, 220) || undefined,
+    };
+  });
+
+  if (steps.length === 0) {
+    steps.push({
+      stepNumber: 1,
+      title: "Core causal chain",
+      explanation: str(cf.formal_rule, 420) || str(cf.concrete_anchor, 420),
+      activeNodeIds: nodes.map((n) => n.id),
+      activeEdgeIds: edges.map((e) => e.id),
+    });
+  }
+
+  let mapChallenge: LessonConceptGraph["mapChallenge"] = undefined;
+  const mc = (cg.map_challenge ?? {}) as Record<string, unknown>;
+  const mcFrom = str(mc.from_node_id, 20);
+  const mcTo = str(mc.to_node_id, 20);
+  const mcCorrect = str(mc.correct_option, 40);
+  const mcOptions = Array.isArray(mc.options) ? mc.options.map((o) => str(o, 40)).filter(Boolean) : [];
+  if (nodeIds.has(mcFrom) && nodeIds.has(mcTo) && mcCorrect && mcOptions.length >= 2) {
+    if (!mcOptions.includes(mcCorrect)) mcOptions[0] = mcCorrect;
+    mapChallenge = {
+      prompt: str(mc.prompt, 240) || "Which linking verb accurately connects these two concepts?",
+      fromNodeId: mcFrom,
+      toNodeId: mcTo,
+      options: mcOptions.slice(0, 4),
+      correctOption: mcCorrect,
+      explanation: str(mc.explanation, 280) || "",
+    };
+  }
+
+  const structured: StructuredLesson = {
+    version: 2,
+    advanceOrganizer: {
+      coreQuestion: str(ao.core_question, 280),
+      buildsOn: str(ao.builds_on, 240) || "Foundational domain intuition",
+      unlocks: str(ao.unlocks, 240) || "Applied mastery & troubleshooting",
+    },
+    refutation: {
+      misconception: str(ref.misconception, 360),
+      whyItBreaks: str(ref.why_it_breaks, 420),
+      accurateModel: str(ref.accurate_model, 420),
+    },
+    concretenessFading: {
+      concreteAnchor: str(cf.concrete_anchor, 4500),
+      formalRule: str(cf.formal_rule, 4500),
+      keyInvariants: (Array.isArray(cf.key_invariants) ? cf.key_invariants : [])
+        .map((k) => str(k, 260))
+        .filter(Boolean)
+        .slice(0, 7),
+    },
+    conceptGraph: {
+      title: str(cg.title, 100) || "Mechanism Concept Map",
+      nodes,
+      edges,
+      steps,
+      mapChallenge,
+    },
+    workedExample: {
+      title: str(we.title, 140) || "Worked Example",
+      scenario: str(we.scenario, 1000),
+      walkthroughSteps: (Array.isArray(we.walkthrough_steps) ? we.walkthrough_steps : [])
+        .slice(0, 8)
+        .map((ws) => {
+          const w = (ws ?? {}) as Record<string, unknown>;
+          return { label: str(w.label, 90) || "Step", detail: str(w.detail, 900) };
+        })
+        .filter((w) => w.detail),
+      completionPrompt: str(we.completion_prompt, 480),
+      completionAnswer: str(we.completion_answer, 800),
+    },
+    pitfalls: (Array.isArray(v.pitfalls) ? v.pitfalls : [])
+      .slice(0, 4)
+      .map((rp) => {
+        const p = (rp ?? {}) as Record<string, unknown>;
+        return {
+          title: str(p.title, 120) || "Common Trap",
+          symptom: str(p.symptom, 480),
+          rootCause: str(p.root_cause, 480),
+          fix: str(p.fix, 480),
+        };
+      })
+      .filter((p) => p.rootCause || p.fix),
+    retrievalCheck: (() => {
+      const opts = (Array.isArray(rc.options) ? rc.options : []).map((o) => str(o, 180)).filter(Boolean).slice(0, 4);
+      const correctOpt = str(rc.correct_option, 180) || opts[0] || "";
+      if (correctOpt && !opts.includes(correctOpt) && opts.length > 0) {
+        opts[0] = correctOpt;
+      }
+      return {
+        question: str(rc.question, 360),
+        options: opts,
+        correctOption: correctOpt,
+        expectedReasoning: str(rc.expected_reasoning, 420),
+        misconceptionTrap: str(rc.misconception_trap, 280),
+      };
+    })(),
+  };
+
+  const practical_examples = (Array.isArray(v.practical_examples) ? v.practical_examples : [])
+    .slice(0, 4)
+    .map((re) => {
+      const ex = (re ?? {}) as Record<string, unknown>;
+      return {
+        language: str(ex.language, 24) || "markdown",
+        title: str(ex.title, 120) || "Practice Drill",
+        code: str(ex.code, 6000),
+      };
+    })
+    .filter((ex) => ex.code);
+
+  const citations = (Array.isArray(v.citations) ? v.citations : [])
+    .slice(0, 4)
+    .map((rcit) => {
+      const c = (rcit ?? {}) as Record<string, unknown>;
+      return {
+        title: str(c.title, 160),
+        url: str(c.url, 300),
+        source_type: str(c.source_type, 80) || "Authoritative Reference",
+        snippet: str(c.snippet, 300),
+      };
+    })
+    .filter((c) => c.title);
+
+  const recommended_courses = (Array.isArray(v.recommended_courses) ? v.recommended_courses : [])
+    .slice(0, 4)
+    .map((rrc) => {
+      const c = (rrc ?? {}) as Record<string, unknown>;
+      return {
+        title: str(c.title, 160),
+        platform: str(c.platform, 80),
+        url: str(c.url, 300),
+        level: str(c.level, 40) || "Intermediate",
+      };
+    })
+    .filter((c) => c.title);
+
+  return { structured, practical_examples, citations, recommended_courses };
+}
+
+const SYSTEM = `You are Agent 3: Cognitive Learning Architect for Daari.
+You do NOT write bloated essays or walls of text. Every lesson is structured around empirical learning science:
+
+1. ADVANCE ORGANIZER: Frame the single governing question and explicitly connect to upstream prerequisites and downstream unlocks.
+2. REFUTATION TEXT (Tippett 2010; Sinatra et al. 2011): Name the single most common misconception learners hold here, explain concretely why it breaks, and state the accurate invariant.
+3. CONCRETENESS FADING (Fyfe et al. 2014): Start with a tangible real-world concrete anchor BEFORE presenting the formal rule/equations/code.
+4. STEPPED NOVAKIAN CONCEPT GRAPH (Novak; Tversky 2002; Purchase 2002):
+   - Use 4 to 7 concise nodes (labels 2-5 words max).
+   - EVERY edge MUST have an explicit verb phrase (e.g., "triggers", "requires", "prevents", "transforms into"). Never leave verbs vague.
+   - Break the graph into 3 to 5 discrete steps (steps[]) where each step activates 1-3 nodes and 1-2 edges and explains that exact transition in 2-3 crisp sentences.
+   - Include 1 constructive map_challenge where the learner picks the missing linking verb for an existing edge (from_node_id -> to_node_id MUST match one edge in edges[]).
+5. WORKED EXAMPLE + FADED COMPLETION (Sweller Cognitive Load Theory):
+   - Walk through 3 concrete steps, then give a completion_prompt asking the learner to finish the final reasoning step before revealing completion_answer.
+   - For ADVANCED learners, skip basic definitions and focus on subtle edge cases, failure diagnostics, and trade-offs.
+6. INLINE RETRIEVAL CHECK (Dunlosky et al. 2013): Ask 1 diagnostic multiple-choice question testing causal transfer (not vocabulary recall).
+7. DISCIPLINE AUTHENTICITY: Always teach the actual discipline (e.g. if gaming/sports/music/culinary, teach gameplay/biomechanics/technique/drills, never software engineering unless the subject is software).
+8. CITATIONS: Cite real, well-known books, papers, official docs, or search queries (never invent fake deep URLs).`;
+
 export async function POST(req: NextRequest) {
+  let body: Record<string, unknown>;
   try {
-    const body = await req.json();
-    const { 
-      topicId, 
-      topicTitle, 
-      domain, 
+    body = (await req.json()) as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+  }
+
+  const topicId = typeof body.topicId === "string" ? body.topicId : undefined;
+  const roadmapId = typeof body.roadmapId === "string" ? body.roadmapId : undefined;
+
+  try {
+    assertSafeUserContent({
+      topicTitle: body.topicTitle,
+      domain: body.domain,
+      topicDesc: body.topicDesc,
+      prereqTitles: body.prereqTitles,
+      nextTitles: body.nextTitles,
+    });
+  } catch (err) {
+    if (err instanceof ContentPolicyError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 400 });
+    }
+    throw err;
+  }
+
+  const auth = await requireAuthAndQuota(1500, {
+    req,
+    eventType: "teach",
+    topicId,
+    roadmapId,
+  });
+  if (!auth.ok) return auth.response;
+
+  try {
+    const {
+      topicTitle,
+      domain,
       topicDesc,
       dailyHours,
       estimatedMinutes,
       skillLevel,
       dayNumber,
-      totalDays
-    } = body;
+      totalDays,
+      prereqTitles,
+      nextTitles,
+    } = body as {
+      topicTitle?: string;
+      domain?: string;
+      topicDesc?: string;
+      dailyHours?: number;
+      estimatedMinutes?: number;
+      skillLevel?: string;
+      dayNumber?: number;
+      totalDays?: number;
+      prereqTitles?: string[];
+      nextTitles?: string[];
+    };
 
     if (!topicTitle) {
       return NextResponse.json({ error: "Missing topicTitle" }, { status: 400 });
     }
 
-    const cleanTitle = topicTitle.replace(/^Topic\s+\d+:\s*/i, "").trim();
-    const cleanDomain = (domain || "Computer Science").trim();
+    const cleanTitle = String(topicTitle).replace(/^Topic\s+\d+:\s*/i, "").trim();
+    const cleanDomain = String(domain || "Computer Science").trim();
     const hours = Number(dailyHours) || 2.0;
-    const level = (skillLevel || "intermediate").toLowerCase();
+    const level = String(skillLevel || "intermediate").toLowerCase();
     const minutes = Number(estimatedMinutes) || Math.round((hours * 60) / 3);
 
-    // Detect domain discipline to tailor teacher persona, diagrams, and drills
-    const lowerDomain = `${cleanDomain} ${cleanTitle}`.toLowerCase();
-    const isGaming = /bgmi|battlegrounds|pubg|valorant|csgo|cs:go|counter-strike|fortnite|apex|cod|call of duty|warzone|league of legends|lol|dota|overwatch|rocket league|r6|rainbow six|gaming|gameplay|fps|battle royale|moba|chess|speedrun/i.test(lowerDomain);
-    const isSports = /football|soccer|basketball|tennis|badminton|cricket|boxing|mma|martial arts|wrestling|swimming|running|marathon|gym|workout|fitness|bodybuilding|weightlifting|powerlifting|calisthenics|crossfit|yoga/i.test(lowerDomain);
-    const isMusic = /guitar|piano|violin|drums|bass|music|singing|vocals|brass|flute|harmony|audio production|songwriting|composition/i.test(lowerDomain);
-    const isCulinary = /cooking|culinary|baking|pastry|chef|knife skills|barista|coffee|espresso|cocktail|mixology/i.test(lowerDomain);
-    const isTech = /software|code|programming|python|typescript|javascript|react|rust|c\+\+|golang|docker|kubernetes|aws|database|sql|api|machine learning|deep learning|system architecture/i.test(lowerDomain);
-
-    let disciplinePrompt = "";
-    if (isGaming) {
-      disciplinePrompt = `
-DISCIPLINE CONTEXT: COMPETITIVE GAMING & ESPORTS
-PERSONA & PEDAGOGY: You are an elite tier-1 esports coach and pro tournament player.
-Teach authentic gameplay mastery of "${cleanTitle}" in "${cleanDomain}". Focus strictly on real game mechanics:
-- Device/HUD setup, gyroscope & finger sensitivity calibration, crosshair placement baseline.
-- Recoil compensation, spray pull-down patterns, burst control, hip-fire vs ADS transitions, peek-and-fire agility.
-- Weapon tier synergies, damage falloff, attachments, and utility throwables (cooking grenades, smoke screens).
-- Map rotations, zone/circle management, hard-cover vs soft-cover, compound assaults, and squad crossfire.
-- Clutch decision-making, 1vX composure, trigger discipline, and tournament VOD meta analysis.
-- VISUAL ELEMENT: Create a tactical Mermaid diagram (flowchart with rounded nodes) showing rotation paths, engagement priority, compound entry protocol, or clutch decision tree.
-- PRACTICAL EXAMPLES: Provide concrete training grounds drills, exact sensitivity/gyroscope setting guides, recoil pull-down routines (with target distances, reps, and minutes), or tactical execution checklists.
-- CITATIONS: Official developer weapon stats, pro tournament VOD analyses, competitive rulebooks, or top pro guides.`;
-    } else if (isSports) {
-      disciplinePrompt = `
-DISCIPLINE CONTEXT: ATHLETICS, SPORTS & BIOMECHANICS
-PERSONA & PEDAGOGY: You are an elite athletic coach and sports biomechanist.
-Teach authentic physical mastery of "${cleanTitle}" in "${cleanDomain}". Focus on kinetic chain alignment, posture, movement economy, progressive drills, energy system management, and injury prevention.
-- VISUAL ELEMENT: Create a Mermaid flowchart with rounded nodes showing movement sequencing or training progressions.
-- PRACTICAL EXAMPLES: Provide structured practice sessions with exact exercises, sets, reps, rest intervals, and form cues.`;
-    } else if (isMusic) {
-      disciplinePrompt = `
-DISCIPLINE CONTEXT: MUSIC & INSTRUMENTAL MASTERY
-PERSONA & PEDAGOGY: You are a master conservatory instructor and concert artist.
-Teach authentic musical mastery of "${cleanTitle}" in "${cleanDomain}". Focus on posture, hand ergonomics, tone extraction, interval dexterity, chord voicing transitions, metronome subdivision, and expressive phrasing.
-- VISUAL ELEMENT: Create a Mermaid flowchart with rounded nodes showing harmonic progressions, practice cycles, or voice leading.
-- PRACTICAL EXAMPLES: Provide exercise patterns, fingerings, tab/notation guidelines, metronome BPM ramps, and transition drills.`;
-    } else if (isCulinary) {
-      disciplinePrompt = `
-DISCIPLINE CONTEXT: CULINARY ARTS & GASTRONOMY
-PERSONA & PEDAGOGY: You are an executive chef and culinary educator.
-Teach authentic culinary mastery of "${cleanTitle}" in "${cleanDomain}". Focus on knife mechanics, mise en place, heat control, Maillard reaction, seasoning balance (salt-acid-fat-heat), timing, and plating.`;
-    } else if (isTech) {
-      disciplinePrompt = `
-DISCIPLINE CONTEXT: COMPUTER SCIENCE & SYSTEMS ENGINEERING
-PERSONA & PEDAGOGY: You are a principal software architect and systems engineer.
-Teach system architecture, core algorithms, data structures, concurrency, operational workflows, and production reliability for "${cleanTitle}".
-- PRACTICAL EXAMPLES: Provide clean, production-grade code with explanatory comments.`;
-    } else {
-      disciplinePrompt = `
-DISCIPLINE CONTEXT: ${cleanDomain.toUpperCase()}
-PERSONA & PEDAGOGY: You are a world-class educator and master practitioner in ${cleanDomain}.
-Teach "${cleanTitle}" with deep authenticity, practical methodology, real-world examples, and actionable exercises tailored directly to this field.`;
-    }
-
-    // Calibrate pedagogical progression and volume pacing strictly calibrated to allocated time
-    const effectiveMinutes = minutes > 0 ? minutes : Math.round((hours * 60) / 3);
-
-    let volumePacingPrompt = "";
-    if (effectiveMinutes >= 75 || hours >= 4.0) {
-      volumePacingPrompt = `
-ALLOCATED STUDY TIME: ${effectiveMinutes} MINUTES (EXTENDED INTENSIVE MASTERCLASS - ${hours} HRS/DAY COMMITMENT).
-CRITICAL LENGTH & VOLUME DIRECTIVE: Deliver an exhaustive, definitive masterclass of 3,200 to 4,800+ words.
-This module is allocated ${effectiveMinutes} minutes of intensive study. A brief or summarized overview is strictly unacceptable.
-You MUST provide full depth across every section:
-- SECTION 1 (FIRST PRINCIPLES & GOVERNING DYNAMICS): Thorough theoretical grounding (at least 500-700 words), formal definitions, core invariants, and a detailed Markdown comparative trade-off table.
-- SECTION 2 (SYSTEMATIC ARCHITECTURE & MULTI-STAGE PIPELINE): Detailed narrative deconstruction (at least 800-1,200 words) breaking down the end-to-end operational lifecycle.
-  * MANDATORY MERMAID DIAGRAM: Comprehensive flowchart (\`\`\`mermaid\ngraph TD\n...\`\`\`) with at least 3 subgraphs, rounded nodes (NodeID("Label")), data flow links, and error feedback loops.
-  * STEP-BY-STEP METHODOLOGY: 5 to 6 chronologically ordered execution stages with exact parameters, thresholds, and form cues.
-- SECTION 3 (HIGH-PRESSURE FAILURE MODES & INDUSTRIAL CASE STUDIES): Detail 3 to 4 realistic high-pressure failure scenarios (at least 600-800 words). For each, specify: Context, Underlying Root Cause, Concrete Step-by-Step Recovery Protocol, and Preventative Checklist.
-- SECTION 4 (PRODUCTION-GRADE DRILLS & EXECUTION BLUEPRINTS): Full, unabridged practical implementation (or multi-phase deliberate practice drills) with exact instructions, benchmarks, and stage criteria.
-- SECTION 5 (SOCRATIC DIAGNOSTIC & ADVANCED MASTERY PROBES): 3 to 4 rigorous scenario questions probing edge cases and non-obvious failure modes.`;
-    } else if (effectiveMinutes >= 45 || hours >= 2.5) {
-      volumePacingPrompt = `
-ALLOCATED STUDY TIME: ${effectiveMinutes} MINUTES (DEEP MASTERCLASS TRACK - ${hours} HRS/DAY COMMITMENT).
-CRITICAL LENGTH & VOLUME DIRECTIVE: Deliver a thorough, comprehensive educational module of 2,400 to 3,400 words calibrated for a ${effectiveMinutes}-minute dedicated study block:
-A brief or surface-level overview is strictly unacceptable.
-- SECTION 1 (CONCEPTUAL ANCHOR & MENTAL MODEL): Deep first-principles intuition (at least 400-600 words) explaining the foundational mechanics before moving to practice.
-- SECTION 2 (SYSTEMATIC WORKFLOW & DEEP MECHANICS): Step-by-step operational mechanics (at least 700-1,000 words).
-  * MANDATORY MERMAID DIAGRAM: Rounded-node flowchart (\`\`\`mermaid\ngraph TD\n...\`\`\`) with 2+ subgraphs showing the full execution lifecycle and verification gates.
-  * Detailed 4 to 5 stage execution checklist with exact parameters and operational cues.
-- SECTION 3 (FAILURE MODES & RECOVERY RUNBOOK): 3 distinct failure traps with context, root causes, and corrective protocols.
-- SECTION 4 (PRACTICAL DELIBERATE PRACTICE DRILLS / CODE): Complete, production-grade drill routines or working code with comments.
-- SECTION 5 (SOCRATIC DIAGNOSTICS): 3 scenario-based questions testing deep understanding.`;
-    } else if (effectiveMinutes >= 25) {
-      volumePacingPrompt = `
-ALLOCATED STUDY TIME: ${effectiveMinutes} MINUTES (BALANCED & THOROUGH STUDY TRACK).
-CRITICAL LENGTH & VOLUME DIRECTIVE: Deliver an in-depth, structured explanation of 1,800 to 2,500 words calibrated for a ${effectiveMinutes}-minute study block:
-- Deliver solid conceptual intuition, a multi-stage rounded Mermaid diagram with subgraphs, step-by-step operational mechanics (3 to 4 phases), 2-3 realistic failure modes with mitigations, a complete practical drill/execution guide, and Socratic diagnostic questions.
-- Maintain substantial explanatory paragraphs under each heading.`;
-    } else {
-      volumePacingPrompt = `
-ALLOCATED STUDY TIME: ${effectiveMinutes} MINUTES (FOCUSED HIGH-EFFICIENCY SPRINT TRACK).
-CRITICAL LENGTH & VOLUME DIRECTIVE: Deliver a substantive, high-signal tutorial of 1,200 to 1,600 words:
-- Provide clear first-principles intuition, a clean rounded Mermaid flowchart, step-by-step execution rules, 1-2 critical pitfalls with corrective actions, 1 focused practical drill, and 2 diagnostic self-check questions.`;
-    }
-
-    let learnerLevelPrompt = "";
-    if (level.includes("beg")) {
-      learnerLevelPrompt = `
-LEARNER EXPERIENCE LEVEL: BEGINNER
-- PEDAGOGICAL FLOW: Start from ground-level fundamentals with zero assumed jargon. Demystify "${cleanTitle}" using memorable real-world analogies before introducing specialized terms.
-- Scaffold step-by-step from foundational intuition -> core execution -> practical drills.`;
-    } else if (level.includes("adv") || level.includes("exp")) {
-      learnerLevelPrompt = `
-LEARNER EXPERIENCE LEVEL: ADVANCED / EXPERT
-- PEDAGOGICAL FLOW: Write for an experienced practitioner or competitive master in ${cleanDomain}. Skip elementary hand-holding.
-- Focus immediately on subtle micro-optimizations, meta-strategies, high-pressure execution, and edge-case reactions.`;
-    } else {
-      learnerLevelPrompt = `
-LEARNER EXPERIENCE LEVEL: INTERMEDIATE
-- PEDAGOGICAL FLOW: Assume baseline domain familiarity. Move smoothly from a quick refresher of "${cleanTitle}" into core mechanics, practical workflows, and real-world execution trade-offs.`;
-    }
-
-    // 1. Google Gemini LLM cascade
-    const googleApiKey = process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
-    if (googleApiKey && !googleApiKey.startsWith("your-")) {
-      try {
-        const prompt = `You are Agent 3: Daily Teacher Agent for Daari, an institutional adaptive learning engine.
-Deliver an adaptive educational module for:
-Subject Domain: "${cleanDomain}"
-Specific Topic: "${cleanTitle}"
-Context / Objectives: "${topicDesc || ''}"
-${dayNumber ? `Roadmap Stage: Day ${dayNumber} ${totalDays ? `of ${totalDays}` : ""}` : ""}
-
-${disciplinePrompt}
-
-${learnerLevelPrompt}
-
-${volumePacingPrompt}
-
-CORE PEDAGOGICAL PROGRESSION (MANDATORY):
-Structure the explanation with a smooth, logical learning arc:
-1. INTUITIVE INTRODUCTION & CONCEPTUAL ANCHOR:
-   - Begin with the core "why" and foundational mental model of "${cleanTitle}" in "${cleanDomain}".
-   - Establish the primary objective before diving into technical mechanics.
-2. CORE MECHANICS, METHODOLOGY & SYSTEMATIC DECONSTRUCTION:
-   - Systematically deconstruct how the techniques or processes function step-by-step.
-   - MANDATORY VISUAL ELEMENT: Include at least one complete Mermaid diagram block (\`\`\`mermaid\ngraph TD\n...\`\`\`) with rounded nodes (e.g. N1("Label")) and subgraphs illustrating the pipeline, decision tree, tactical rotation, or workflow.
-   - Provide concrete, actionable execution steps.
-3. COMMON PITFALLS, HIGH-PRESSURE BLUNDERS & ERROR CORRECTION:
-   - Detail real-world blunders matching the allocated time budget. Structure each as:
-     Pitfall X: [Descriptive Title]
-     * Context: [When and how this error occurs in practice]
-     * Root Cause: [Underlying psychological, physical, or systematic cause]
-     * Correction: [Concrete step-by-step correction and preventative drill]
-4. SOCRATIC VERIFICATION & DIAGNOSTIC CHECK:
-   - 2-3 thought-provoking evaluation questions or scenario drills testing mastery.
-5. PRACTICAL DRILLS, SETUP & RESOURCES:
-   - In 'practical_examples', provide complete working drills, setup configurations, practice routines, or code with explanatory notes.
-   - In 'citations', provide 2 to 4 genuine, discipline-appropriate authoritative references (pro tournament analyses, official guides, textbooks, or research papers).
-   - In 'recommended_courses', provide 2 to 4 specific top courses, masterclasses, or professional academies.
-
-Return ONLY a valid JSON object matching this exact TypeScript structure:
-{
-  "content_markdown": string (Markdown tutorial following the specified volume, progression, and formatting. Include Mermaid diagrams and clear headings),
-  "practical_examples": [
-    {
-      "language": string (e.g. "text", "markdown", "drill", "python", "typescript", "bash"),
-      "title": string (clear descriptive title),
-      "code": string (complete, working drill, setup guide, or code with comments)
-    }
-  ],
-  "citations": [
-    {
-      "title": string (SPECIFIC, GENUINE authoritative guide, tournament analysis, textbook, or paper),
-      "url": string (real URL or search reference),
-      "source_type": string (e.g. "Pro Tournament Analysis", "Official Balance Guide", "Authoritative Reference", "Research Paper"),
-      "snippet": string (specific quote or core takeaway)
-    }
-  ],
-  "recommended_courses": [
-    {
-      "title": string (REAL, SPECIFIC course, masterclass, or academy specialization),
-      "platform": string (e.g. "Pro Masterclass", "Coursera", "edX", "MIT OpenCourseWare", "Esports Coaching Academy"),
-      "url": string,
-      "level": string ("Beginner", "Intermediate", or "Advanced")
-    }
-  ]
-}
-
-In JSON string values, avoid unescaped internal double quotes (use single quotes 'example' or escape with \\") to preserve JSON integrity.`;
-
-        const candidateModels = [
-          process.env.GEMINI_MODEL || "gemini-2.5-flash",
-          "gemini-2.5-flash",
-          "gemini-flash-latest",
-          "gemini-flash-lite-latest",
-          "gemini-2.5-flash-lite",
-          "gemini-3.5-flash",
-          "gemini-3.1-flash-lite",
-          "gemini-3-flash-preview",
-        ];
-        const uniqueModels = Array.from(new Set(candidateModels));
-
-        for (const model of uniqueModels) {
-          try {
-            const geminiRes = await fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-              {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "x-goog-api-key": googleApiKey,
-                },
-                body: JSON.stringify({
-                  contents: [{ parts: [{ text: prompt }] }],
-                  generationConfig: {
-                    temperature: 0.2,
-                    responseMimeType: "application/json",
-                    maxOutputTokens: 8192,
-                  },
-                }),
-                signal: AbortSignal.timeout(45000),
-              }
-            );
-
-            if (geminiRes.ok) {
-              const geminiData = await geminiRes.json();
-              const rawText = geminiData.candidates?.[0]?.content?.parts?.[0]?.text;
-              if (rawText) {
-                const parsed = cleanAndParseJson(rawText);
-                if (parsed && parsed.content_markdown && parsed.citations && parsed.recommended_courses) {
-                  return NextResponse.json({
-                    topic_id: topicId,
-                    content_markdown: parsed.content_markdown,
-                    practical_examples: parsed.practical_examples || [],
-                    citations: parsed.citations,
-                    recommended_courses: parsed.recommended_courses,
-                    usage: readGeminiUsage(geminiData),
-                  });
-                }
-              }
-            } else {
-              console.warn(`[/api/teach] Model ${model} returned status ${geminiRes.status}. Trying next model...`);
-            }
-          } catch (modelErr) {
-            console.warn(`[/api/teach] Model ${model} request error:`, modelErr);
+    const depthTier =
+      minutes >= 90 || hours >= 5.0
+        ? {
+            track: "INTENSIVE_STUDIO",
+            graphTarget: "7-8 nodes, 5-6 detailed stepped transitions with diagnostic probes",
+            proseTarget:
+              "Rich multi-paragraph concrete_anchor (180-280 words) and thorough first-principles formal_rule with equations/edge-cases (250-400 words), plus 5-7 key_invariants",
+            exampleTarget: "6-8 detailed worked_example walkthrough_steps + challenging completion_prompt",
+            pitfallsTarget: "4 realistic high-pressure pitfalls",
+            drillsTarget: "3 complete multi-part practical_examples / code implementations / progressive drills",
+            maxOutputTokens: 12288,
           }
-        }
-      } catch (geminiErr) {
-        console.warn("[/api/teach] Live LLM cascade notice:", geminiErr);
+        : minutes >= 55 || hours >= 3.0
+        ? {
+            track: "DEEP_DIVE",
+            graphTarget: "6-7 nodes, 4-5 stepped transitions with diagnostic probes",
+            proseTarget:
+              "Substantive concrete_anchor (140-220 words) and deep formal_rule with trade-offs/equations (180-300 words), plus 4-5 key_invariants",
+            exampleTarget: "5 detailed worked_example walkthrough_steps",
+            pitfallsTarget: "3 distinct pitfalls",
+            drillsTarget: "2-3 comprehensive practical_examples / drills",
+            maxOutputTokens: 10240,
+          }
+        : minutes >= 26 || hours > 1.0
+        ? {
+            track: "BALANCED",
+            graphTarget: "5-6 nodes, 3-4 stepped transitions",
+            proseTarget: "Clear concrete_anchor (90-140 words) and formal_rule (120-200 words), 3-4 key_invariants",
+            exampleTarget: "3-4 walkthrough_steps",
+            pitfallsTarget: "2 distinct pitfalls",
+            drillsTarget: "2 practical_examples / drills",
+            maxOutputTokens: 8192,
+          }
+        : {
+            track: "FOCUSED_SPRINT",
+            graphTarget: "4-5 nodes, 3 crisp steps",
+            proseTarget: "Tight concrete_anchor (60-90 words) and formal_rule (80-130 words), 3 key_invariants",
+            exampleTarget: "3 concise walkthrough_steps",
+            pitfallsTarget: "1-2 high-impact pitfalls",
+            drillsTarget: "1 focused practical_example / drill",
+            maxOutputTokens: 6144,
+          };
+
+    const userPrompt = JSON.stringify({
+      domain: cleanDomain,
+      topic_title: cleanTitle,
+      topic_description: str(topicDesc, 600),
+      skill_level: level,
+      study_minutes_budget: minutes,
+      daily_hours_commitment: hours,
+      depth_calibration: depthTier,
+      roadmap_position: dayNumber ? `Day ${dayNumber}${totalDays ? ` of ${totalDays}` : ""}` : "Core module",
+      upstream_prerequisites: Array.isArray(prereqTitles) ? prereqTitles.slice(0, 4) : [],
+      downstream_unlocks: Array.isArray(nextTitles) ? nextTitles.slice(0, 4) : [],
+      instruction: `Scale depth, walkthrough steps, pitfalls, and practical_examples strictly to match depth_calibration (${depthTier.track}: ${minutes} min topic, ${hours} hrs/day).`,
+    });
+
+    try {
+      const { value, usage } = await generateJson(
+        { system: SYSTEM, user: userPrompt },
+        TEACH_SCHEMA,
+        validateTeachPayload,
+        { deadlineMs: 48000, temperature: 0.25, maxOutputTokens: depthTier.maxOutputTokens }
+      );
+
+      const content_markdown = serializeStructuredLesson(value.structured, cleanTitle);
+      await recordServerTokenUsage(auth.supabase, auth.user.id, usage, "Agent 3: Daily Teacher", auth.roadmapId);
+      return NextResponse.json({
+        topic_id: topicId,
+        content_markdown,
+        practical_examples: value.practical_examples,
+        citations: value.citations,
+        recommended_courses: value.recommended_courses,
+        usage,
+      });
+    } catch (err) {
+      if (err instanceof ContentPolicyError) {
+        return NextResponse.json({ error: err.message, code: err.code }, { status: 400 });
       }
+      console.warn("[/api/teach] Structured LLM cascade notice:", err instanceof Error ? err.message : err);
     }
 
-    // 2. Fallback: High-Fidelity Domain & Topic Knowledge Engine
     const researched = synthesizeResearchedLesson(cleanTitle, cleanDomain, topicDesc, topicId, {
       skillLevel: level,
       dailyHours: hours,
-      estimatedMinutes: Number(estimatedMinutes) || Math.round((hours * 60) / 3),
+      estimatedMinutes: minutes,
       dayNumber: Number(dayNumber) || 1,
       totalDays: Number(totalDays) || 7,
+      prereqTitles: Array.isArray(prereqTitles) ? prereqTitles : undefined,
+      nextTitles: Array.isArray(nextTitles) ? nextTitles : undefined,
     });
     return NextResponse.json(researched);
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("[/api/teach] Internal error:", err);
-    return NextResponse.json({ error: err.message || "Failed to synthesize lesson" }, { status: 500 });
+    const msg = err instanceof Error ? err.message : "Failed to synthesize lesson";
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
-

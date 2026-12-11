@@ -1,0 +1,55 @@
+# Cloud Build pipeline for Daari (my-app)
+# Builds and pushes the standalone Next.js container image to Artifact Registry.
+# Build-time substitutions cover public NEXT_PUBLIC_* values only.
+# Runtime secrets (SUPABASE_SERVICE_ROLE_KEY, GEMINI_API_KEY, RAZORPAY_*, RISK_HASH_PEPPER)
+# must be attached at deploy time via Cloud Run Secret Manager (--set-secrets).
+
+substitutions:
+  _REGION: asia-south1
+  _REPO: daari-web
+  _SERVICE: daari-web
+  _TAG: latest
+  _NEXT_PUBLIC_SUPABASE_URL: ""
+  _NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ""
+  _NEXT_PUBLIC_SUPABASE_ANON_KEY: ""
+  _NEXT_PUBLIC_BUSINESS_NAME: "Daari Learning (Sole Proprietorship)"
+  _NEXT_PUBLIC_SUPPORT_EMAIL: "support@daarihq.com"
+  _NEXT_PUBLIC_SUPPORT_PHONE: ""
+  _NEXT_PUBLIC_BUSINESS_ADDRESS: ""
+  _NEXT_PUBLIC_JURISDICTION: "India"
+  _NEXT_PUBLIC_API_URL: ""
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:${_TAG}
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:latest
+      - --build-arg
+      - NEXT_PUBLIC_SUPABASE_URL=${_NEXT_PUBLIC_SUPABASE_URL}
+      - --build-arg
+      - NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${_NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY}
+      - --build-arg
+      - NEXT_PUBLIC_SUPABASE_ANON_KEY=${_NEXT_PUBLIC_SUPABASE_ANON_KEY}
+      - --build-arg
+      - NEXT_PUBLIC_BUSINESS_NAME=${_NEXT_PUBLIC_BUSINESS_NAME}
+      - --build-arg
+      - NEXT_PUBLIC_SUPPORT_EMAIL=${_NEXT_PUBLIC_SUPPORT_EMAIL}
+      - --build-arg
+      - NEXT_PUBLIC_SUPPORT_PHONE=${_NEXT_PUBLIC_SUPPORT_PHONE}
+      - --build-arg
+      - NEXT_PUBLIC_BUSINESS_ADDRESS=${_NEXT_PUBLIC_BUSINESS_ADDRESS}
+      - --build-arg
+      - NEXT_PUBLIC_JURISDICTION=${_NEXT_PUBLIC_JURISDICTION}
+      - --build-arg
+      - NEXT_PUBLIC_API_URL=${_NEXT_PUBLIC_API_URL}
+      - .
+
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:${_TAG}
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:latest
+
+options:
+  logging: CLOUD_LOGGING_ONLY

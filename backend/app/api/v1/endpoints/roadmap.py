@@ -52,6 +52,9 @@ def get_tree(
     tree = get_roadmap_tree(roadmap_id)
     if not tree:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Roadmap not found")
+    owner_id = tree.get("roadmap", {}).get("user_id")
+    if owner_id and owner_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this roadmap")
     return tree
 
 @router.post("/{roadmap_id}/day/{day_id}/structure", response_model=List[Dict[str, Any]])
@@ -66,12 +69,20 @@ def structure_day(
     check_user_token_budget(user_id, estimated_tokens=800)
     supabase = get_supabase_admin()
     
-    # Query Day & Roadmap context
-    day_res = supabase.table("roadmap_days").select("*, roadmaps!inner(daily_hours_commitment, domain_context)").eq("id", day_id).execute()
+    # Query Day & Roadmap context and enforce ownership
+    day_res = (
+        supabase.table("roadmap_days")
+        .select("*, roadmaps!inner(user_id, daily_hours_commitment, domain_context)")
+        .eq("id", day_id)
+        .eq("roadmap_id", roadmap_id)
+        .execute()
+    )
     if not day_res.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Day not found")
         
     day = day_res.data[0]
+    if day.get("roadmaps", {}).get("user_id") != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to modify this roadmap")
     daily_hours = day.get("roadmaps", {}).get("daily_hours_commitment", 2.0)
     domain_context = day.get("roadmaps", {}).get("domain_context", "general")
     
@@ -99,11 +110,13 @@ def teach_topic(
     check_user_token_budget(user_id, estimated_tokens=1200)
     supabase = get_supabase_admin()
     
-    topic_res = supabase.table("roadmap_topics").select("*, roadmaps!inner(domain_context)").eq("id", topic_id).execute()
+    topic_res = supabase.table("roadmap_topics").select("*, roadmaps!inner(user_id, domain_context)").eq("id", topic_id).execute()
     if not topic_res.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Topic not found")
         
     topic = topic_res.data[0]
+    if topic.get("roadmaps", {}).get("user_id") != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this topic")
     domain_context = topic.get("roadmaps", {}).get("domain_context", "Computer Science")
     
     lesson = run_daily_teacher_agent(
@@ -125,6 +138,11 @@ def update_topic_status(
     Updates completion status for non-linear or sequential tracking.
     """
     supabase = get_supabase_admin()
+    existing = supabase.table("roadmap_topics").select("id, roadmaps!inner(user_id)").eq("id", topic_id).execute()
+    if not existing.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Topic not found")
+    if existing.data[0].get("roadmaps", {}).get("user_id") != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to modify this topic")
     res = supabase.table("roadmap_topics").update({"status": req.status}).eq("id", topic_id).execute()
     return res.data[0] if res.data else {}
 

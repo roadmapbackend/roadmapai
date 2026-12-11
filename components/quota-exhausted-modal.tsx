@@ -9,11 +9,12 @@ interface QuotaDetail {
   currentUsed?: number;
   maxLimit?: number;
   resetDate?: string;
+  roadmapId?: string;
 }
 
 const number = new Intl.NumberFormat();
 
-/** Opens when an AI request would go over the monthly limit */
+/** Opens when a roadmap's token budget is exhausted or restricted */
 export function QuotaExhaustedModal() {
   const [detail, setDetail] = useState<QuotaDetail | null>(null);
 
@@ -24,27 +25,29 @@ export function QuotaExhaustedModal() {
   }, []);
 
   const close = () => setDetail(null);
+  const billingHref = detail?.roadmapId ? `/billing?topup=${encodeURIComponent(detail.roadmapId)}` : "/billing";
 
   return (
     <Dialog open={detail !== null} onOpenChange={close}>
-      <DialogContent className="sm:max-w-md" role="alertdialog" aria-modal="true" aria-label="Monthly limit reached">
+      <DialogContent className="sm:max-w-md" role="alertdialog" aria-modal="true" aria-label="Roadmap token budget reached">
         <DialogHeader>
-          <DialogTitle>You&rsquo;ve reached this month&rsquo;s limit</DialogTitle>
+          <DialogTitle>This roadmap&rsquo;s token budget is full</DialogTitle>
           <DialogDescription className="pt-2 text-sm!">
-            {detail?.currentUsed !== undefined && detail.maxLimit !== undefined
-              ? `You have used ${number.format(detail.currentUsed)} of ${number.format(detail.maxLimit)} tokens, and this needs more than is left. `
-              : "There isn't enough left for this. "}
-            {detail?.resetDate && `It starts again on ${detail.resetDate}. `}
-            Lessons you already have stay open.
+            {detail?.maxLimit === 0
+              ? "Free AI generation is restricted on this account. Confirm your email or unlock a roadmap tier via Google Pay. "
+              : detail?.currentUsed !== undefined && detail.maxLimit !== undefined
+              ? `You have used ${number.format(detail.currentUsed)} of ${number.format(detail.maxLimit)} tokens allocated for this roadmap. `
+              : "There aren't enough tokens left on this roadmap. "}
+            Lessons you already opened stay accessible forever.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter className="mt-4 gap-2">
-          <Link href="/billing" onClick={close}>
-            <Button type="button" variant="ghost">
-              See usage
+          <Link href={billingHref} onClick={close}>
+            <Button type="button" variant="orange">
+              Top up with Google Pay
             </Button>
           </Link>
-          <Button type="button" variant="orange" onClick={close}>
+          <Button type="button" variant="ghost" onClick={close}>
             OK
           </Button>
         </DialogFooter>

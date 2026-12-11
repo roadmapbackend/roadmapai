@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import {
   getTopicByIdFromSupabase,
   updateTopicStatusInSupabase,
+  insertRemediationTopicInSupabase,
   consumeTokensInDb,
   assertUserTokenBudget,
   TokenQuotaExceededError,
@@ -20,10 +21,13 @@ import {
   emptyState,
   type Confidence,
   type Dimension,
+  type MiniGraph,
   type Move,
+  type RemediationSuggestion,
   type SocraticState,
   type Verdict,
 } from "@/lib/socratic";
+import { layoutLayeredDag } from "@/lib/curriculum-graph";
 import { parseUsage } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 import { showTelemetryToast } from "@/components/ui/telemetry-toast";
@@ -42,6 +46,80 @@ interface ChatMessage {
   confidence?: Confidence;
   verdict?: Verdict;
   isNudge?: boolean;
+  miniGraph?: MiniGraph | null;
+}
+
+function SocraticMiniGraph({ graph }: { graph: MiniGraph }) {
+  const layout = React.useMemo(() => {
+    return layoutLayeredDag(
+      graph.nodes,
+      graph.edges.map((e) => ({ from: e.from, to: e.to })),
+      { direction: "TD", nodeWidth: 152, nodeHeight: 46, layerGap: 48, rowGap: 18, padding: 14 }
+    );
+  }, [graph]);
+
+  const posMap = React.useMemo(() => {
+    const m = new Map<string, (typeof layout.nodes)[number]>();
+    layout.nodes.forEach((n) => m.set(n.id, n));
+    return m;
+  }, [layout]);
+
+  return (
+    <div className="my-3 rounded-xl border border-border bg-muted/20 p-3 overflow-x-auto">
+      <svg
+        viewBox={`0 0 ${Math.max(layout.width, 280)} ${Math.max(layout.height, 140)}`}
+        role="img"
+        aria-label="Concept map challenge"
+        className="w-full max-w-[480px] h-auto select-none"
+      >
+        {graph.edges.map((e, i) => {
+          const fromPos = posMap.get(e.from);
+          const toPos = posMap.get(e.to);
+          if (!fromPos || !toPos) return null;
+          const x1 = fromPos.x + layout.nodeWidth / 2;
+          const y1 = fromPos.y + layout.nodeHeight;
+          const x2 = toPos.x + layout.nodeWidth / 2;
+          const y2 = toPos.y;
+          const midX = (x1 + x2) / 2;
+          const midY = (y1 + y2) / 2;
+          const pillW = Math.min(126, Math.max(46, e.verb.length * 6.2 + 14));
+          return (
+            <g key={i}>
+              <path
+                d={`M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`}
+                fill="none"
+                stroke="var(--cyan)"
+                strokeWidth={1.6}
+              />
+              <g transform={`translate(${midX}, ${midY})`}>
+                <rect x={-pillW / 2} y={-9} width={pillW} height={18} rx={5} fill="var(--card)" stroke="var(--border)" />
+                <text x={0} y={3} textAnchor="middle" className="fill-foreground font-mono text-[9px] font-medium">
+                  {e.verb}
+                </text>
+              </g>
+            </g>
+          );
+        })}
+        {layout.nodes.map((pos) => (
+          <g key={pos.id} transform={`translate(${pos.x}, ${pos.y})`}>
+            <rect
+              width={layout.nodeWidth}
+              height={layout.nodeHeight}
+              rx={10}
+              fill="var(--card)"
+              stroke="var(--saffron)"
+              strokeWidth={1.4}
+            />
+            <foreignObject x={8} y={6} width={layout.nodeWidth - 16} height={layout.nodeHeight - 12}>
+              <div className="flex h-full items-center justify-center text-center text-[11px] font-semibold leading-tight text-foreground">
+                {pos.item.label}
+              </div>
+            </foreignObject>
+          </g>
+        ))}
+      </svg>
+    </div>
+  );
 }
 
 interface TopicInfo {
@@ -91,6 +169,13 @@ function ClassroomContent() {
   const [confidence, setConfidence] = useState<Confidence>(2);
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<{ message: string; action: Action; move?: Move } | null>(null);
+  const [neighbors, setNeighbors] = useState<{ upstream: string[]; downstream: string[] }>({
+    upstream: [],
+    downstream: [],
+  });
+  const [remediation, setRemediation] = useState<RemediationSuggestion | null>(null);
+  const [addedRemediationId, setAddedRemediationId] = useState<string | null>(null);
+  const [addingRemediation, setAddingRemediation] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef<AbortController | null>(null);
@@ -108,13 +193,15 @@ function ClassroomContent() {
       setError(null);
 
       try {
-        await assertUserTokenBudget(ctx.userId, TOKENS[action]);
+        await assertUserTokenBudget(ctx.userId, TOKENS[action], ctx.topic.roadmapId);
         const res = await fetch("/api/socratic", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
           body: JSON.stringify({
             action,
+            topicId,
+            roadmapId: ctx.topic.roadmapId,
             topicTitle: ctx.topic.title,
             topicDescription: ctx.topic.description,
             domain: ctx.topic.domain,
@@ -127,6 +214,24 @@ function ClassroomContent() {
           }),
         });
         const data = await res.json().catch(() => ({}));
+        if (res.status === 429) {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("roadmap-token-quota-exceeded", {
+                detail: {
+                  currentUsed: data.used ?? 0,
+                  maxLimit: data.limit ?? 0,
+                  roadmapId: data.roadmapId || ctx.topic.roadmapId,
+                },
+              })
+            );
+          }
+          throw new TokenQuotaExceededError(
+            data.error || "This roadmap's AI token budget is used up.",
+            data.used ?? 0,
+            data.limit ?? 0
+          );
+        }
         if (!res.ok) throw new Error(data.error || "The Socratic AI did not respond.");
         if (controller.signal.aborted) return false;
 
@@ -141,9 +246,22 @@ function ClassroomContent() {
             verdict: data.verdict ?? undefined,
           });
         }
-        log.push({ id: `a-${stamp}`, role: "assistant", content: data.reply, move: data.move, isNudge: action === "nudge" });
+        log.push({
+          id: `a-${stamp}`,
+          role: "assistant",
+          content: data.reply,
+          move: data.move,
+          isNudge: action === "nudge",
+          miniGraph: data.miniGraph ?? null,
+        });
         setMessages(log);
         setState(data.state);
+        if (data.roadmapNeighbors) {
+          setNeighbors(data.roadmapNeighbors);
+        }
+        if (data.remediationSuggestion?.needed) {
+          setRemediation(data.remediationSuggestion);
+        }
 
         if (data.passed) {
           setMastered(true);
@@ -207,9 +325,26 @@ function ClassroomContent() {
           return;
         }
       } catch {
-        // unreadable session: start fresh
+        // unreadable session: check DB or start fresh
       }
-      await send("start", { topic: info, userId: user.id, state: emptyState(), messages: [] });
+
+      let initialState = emptyState();
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(topicId)) {
+        try {
+          const { data: persisted } = await createClient()
+            .from("learner_topic_state")
+            .select("socratic_state")
+            .eq("user_id", user.id)
+            .eq("topic_id", topicId)
+            .maybeSingle();
+          if (persisted?.socratic_state && typeof persisted.socratic_state === "object") {
+            initialState = { ...initialState, ...(persisted.socratic_state as Partial<SocraticState>) };
+          }
+        } catch {
+          // non-fatal if table is not migrated yet
+        }
+      }
+      await send("start", { topic: info, userId: user.id, state: initialState, messages: [] });
     }
 
     init();
@@ -258,6 +393,8 @@ function ClassroomContent() {
     }
     setMessages([]);
     setState(emptyState());
+    setRemediation(null);
+    setAddedRemediationId(null);
     setInput("");
     send("start", { ...ctx, state: emptyState(), messages: [] });
   };
@@ -379,6 +516,32 @@ function ClassroomContent() {
                 </p>
               </section>
             )}
+
+            {(neighbors.upstream.length > 0 || neighbors.downstream.length > 0) && (
+              <section>
+                <h2 className="pb-2.5 border-b border-border text-base font-semibold font-sans! tracking-normal!">
+                  Path links
+                </h2>
+                <div className="mt-3 space-y-2 text-xs text-muted-foreground">
+                  {neighbors.upstream.length > 0 && (
+                    <div>
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-600 dark:text-cyan-400 block">
+                        Builds on
+                      </span>
+                      <span className="text-foreground">{neighbors.upstream.join(", ")}</span>
+                    </div>
+                  )}
+                  {neighbors.downstream.length > 0 && (
+                    <div>
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-orange-600 dark:text-orange-400 block">
+                        Unlocks
+                      </span>
+                      <span className="text-foreground">{neighbors.downstream.join(", ")}</span>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
           </aside>
 
           {/* The session */}
@@ -402,6 +565,7 @@ function ClassroomContent() {
                         {m.isNudge ? "Nudge" : MOVES[m.move].label}
                       </Badge>
                     )}
+                    {m.miniGraph && <SocraticMiniGraph graph={m.miniGraph} />}
                     <div className="text-sm leading-relaxed">
                       <MasterclassViewer markdown={m.content} />
                     </div>
@@ -438,6 +602,57 @@ function ClassroomContent() {
                   <Check className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   This topic is marked as completed. You can keep going for practice.
                 </p>
+              )}
+
+              {remediation?.needed && topic?.roadmapId && !mastered && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs sm:text-sm space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-amber-600 dark:text-amber-400 font-semibold">
+                      Adaptive path suggestion
+                    </span>
+                  </div>
+                  <p className="font-semibold text-foreground">Add 10-min refresher: {remediation.title}</p>
+                  <p className="text-xs text-muted-foreground">{remediation.reason}</p>
+                  <div className="flex items-center gap-2 pt-1">
+                    {addedRemediationId ? (
+                      <Link href={`/workspace?id=${topic.roadmapId}&topic=${addedRemediationId}`}>
+                        <Button variant="orange" size="sm" className="text-xs gap-1.5">
+                          <span>Open refresher in workspace</span>
+                          <ArrowRight className="size-3.5" />
+                        </Button>
+                      </Link>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={addingRemediation}
+                        onClick={async () => {
+                          if (!topic?.roadmapId) return;
+                          setAddingRemediation(true);
+                          const created = await insertRemediationTopicInSupabase(
+                            topic.roadmapId,
+                            topicId,
+                            remediation.title,
+                            remediation.reason
+                          );
+                          setAddingRemediation(false);
+                          if (created) {
+                            setAddedRemediationId(created.id);
+                            showTelemetryToast({
+                              type: "success",
+                              title: "Refresher added",
+                              message: `"${created.title}" is now wired into your roadmap graph.`,
+                            });
+                          }
+                        }}
+                        className="text-xs"
+                      >
+                        {addingRemediation ? "Adding..." : "Add refresher to my roadmap"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
 

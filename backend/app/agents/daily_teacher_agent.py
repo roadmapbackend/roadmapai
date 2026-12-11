@@ -1,6 +1,7 @@
 from typing import Dict, Any, List
 from langchain_core.messages import SystemMessage, HumanMessage
 from app.core.llm import get_llm
+from app.core.safety import ContentPolicyError, DIAMOND_SAFETY_MANDATE, assert_safe_user_content, assert_safe_model_output
 from app.core.guardrails import record_token_usage
 from app.tools.roadmap_store import save_topic_lesson
 from app.services.db import get_supabase_admin
@@ -20,6 +21,11 @@ def run_daily_teacher_agent(
     Agent 3: Daily Teacher Agent (Content Delivery, Pedagogy & Resource Curator)
     Uses live LLM to generate adaptive lessons calibrated to the user's skill level and committed hours.
     """
+    assert_safe_user_content({
+        "topic_title": topic_title,
+        "topic_desc": topic_desc,
+        "domain_context": domain_context,
+    })
     supabase = get_supabase_admin()
 
     # Check database cache first to avoid re-generating (bypass stale generic templates)
@@ -91,6 +97,7 @@ def run_daily_teacher_agent(
             )
 
         system_prompt = (
+            f"{DIAMOND_SAFETY_MANDATE}\n\n"
             "You are the universal Daily Teacher Agent (Agent 3) for Daari. "
             "Your mandate is to deliver an adaptive educational module calibrated to the user's committed time and experience level.\n\n"
             f"{discipline_directive}\n"
@@ -125,6 +132,9 @@ def run_daily_teacher_agent(
                 "citations": [c.model_dump() if hasattr(c, "model_dump") else c for c in response.citations],
                 "recommended_courses": [rc.model_dump() if hasattr(rc, "model_dump") else rc for rc in response.recommended_courses]
             }
+            assert_safe_model_output(lesson_data)
+        except ContentPolicyError:
+            raise
         except Exception as err:
             print(f"[Agent 3] LLM invocation error (falling back): {err}")
 

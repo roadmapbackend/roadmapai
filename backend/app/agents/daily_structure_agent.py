@@ -1,6 +1,7 @@
 from typing import Dict, Any, List
 from langchain_core.messages import SystemMessage, HumanMessage
 from app.core.llm import get_llm
+from app.core.safety import ContentPolicyError, DIAMOND_SAFETY_MANDATE, assert_safe_user_content, assert_safe_model_output
 from app.core.guardrails import record_token_usage
 from app.tools.roadmap_store import save_day_topics
 from app.agents.state import DailyStructurePlan
@@ -22,6 +23,12 @@ def run_daily_structure_agent(
     Uses live LLM to dynamically architect organic, highly tailored subtopics
     with a natural learning progression (Intro -> Applied -> Advanced) and exact time budgets.
     """
+    assert_safe_user_content({
+        "domain_context": domain_context,
+        "day_title": day_title,
+        "day_description": day_description,
+        "learning_objectives": learning_objectives,
+    })
     llm = get_llm(temperature=0.2)
     topics = []
 
@@ -60,6 +67,7 @@ def run_daily_structure_agent(
 
     if llm:
         system_prompt = (
+            f"{DIAMOND_SAFETY_MANDATE}\n\n"
             "You are the universal Daily Structure Agent (Agent 2) for Daari. "
             f"Your objective is to architect an organic, highly tailored set of {target_count} subtopics "
             "for a single day of an intensive roadmap following a strict pedagogical learning progression.\n\n"
@@ -97,6 +105,9 @@ def run_daily_structure_agent(
                     "description": t.description,
                     "estimated_minutes": t.estimated_minutes
                 })
+            assert_safe_model_output(topics)
+        except ContentPolicyError:
+            raise
         except Exception as err:
             print(f"[Agent 2] LLM invocation error (falling back): {err}")
 

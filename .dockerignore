@@ -1,0 +1,27 @@
+# Dependencies & build artifacts
+node_modules
+.next
+out
+coverage
+*.tsbuildinfo
+
+# Environment & secrets (never bake into image)
+.env
+.env*
+*.env
+atlas-credentials.env
+
+# Git & local tooling
+.git
+.gitignore
+.agent
+.vercel
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Non-frontend / non-runtime directories
+backend
+supabase
+README.md

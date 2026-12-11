@@ -1,10 +1,11 @@
 "use client";
 
-import React, { Suspense, useState, useSyncExternalStore } from "react";
+import React, { Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { safeRedirect } from "@/lib/auth-redirect";
+import { collectDeviceSignalPayload } from "@/lib/security/client-signals";
 import { PENDING_PATH_KEY, type PathPreset } from "@/components/create-roadmap-dialog";
 import { explainAuthError } from "@/lib/auth-errors";
 import {
@@ -74,8 +75,15 @@ function AuthContent({ mode }: { mode: Mode }) {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [website, setWebsite] = useState(""); // honeypot
   const [busy, setBusy] = useState<"form" | "google" | null>(null);
   const [checkInbox, setCheckInbox] = useState(false);
+  const formMountedAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    formMountedAtRef.current = Date.now();
+    collectDeviceSignalPayload().catch(() => {});
+  }, []);
   const [error, setError] = useState<string | null>(
     searchParams.get("error") === "auth_callback_failed"
       ? "That sign-in link didn't work. It may have expired, so please try again."
@@ -97,15 +105,27 @@ function AuthContent({ mode }: { mode: Mode }) {
         const { error } = await auth.signInWithPassword({ email, password });
         if (error) throw error;
       } else {
-        const { data, error } = await auth.signUp({
-          email,
-          password,
-          options: { data: { full_name: fullName.trim() }, emailRedirectTo: callbackUrl() },
+        const deviceFingerprint = await collectDeviceSignalPayload();
+        const elapsedMs = formMountedAtRef.current > 0 ? Date.now() - formMountedAtRef.current : 1500;
+        const res = await fetch("/api/auth/signup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email,
+            password,
+            fullName: fullName.trim(),
+            emailRedirectTo: callbackUrl(),
+            deviceFingerprint,
+            website,
+            elapsedMs,
+          }),
         });
-        if (error) throw error;
-        // Supabase answers "success" for a known email, but without any identity
-        if (data.user?.identities?.length === 0) throw { code: "user_already_exists" };
-        if (!data.session) {
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (payload.code) throw { code: payload.code, message: payload.error };
+          throw new Error(payload.error || "Could not create account.");
+        }
+        if (payload.checkInbox) {
           setCheckInbox(true);
           setBusy(null);
           return;
@@ -125,6 +145,7 @@ function AuthContent({ mode }: { mode: Mode }) {
     setBusy("google");
     setError(null);
     try {
+      await collectDeviceSignalPayload();
       const { error } = await createClient().auth.signInWithOAuth({
         provider: "google",
         options: {
@@ -174,7 +195,21 @@ function AuthContent({ mode }: { mode: Mode }) {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === "signup" && (
-              <AuthField label="Your name" name="name" autoComplete="name" value={fullName} onChange={setFullName} />
+              <>
+                <div aria-hidden="true" className="absolute -left-[9999px] h-0 w-0 overflow-hidden opacity-0">
+                  <label htmlFor="daari-website-hp">Website</label>
+                  <input
+                    id="daari-website-hp"
+                    type="text"
+                    name="website"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={website}
+                    onChange={(e) => setWebsite(e.target.value)}
+                  />
+                </div>
+                <AuthField label="Your name" name="name" autoComplete="name" value={fullName} onChange={setFullName} />
+              </>
             )}
             <AuthField label="Email" name="email" type="email" autoComplete="email" value={email} onChange={setEmail} />
             <PasswordField

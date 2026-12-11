@@ -2,6 +2,7 @@ from typing import Dict, Any, List
 import json
 from langchain_core.messages import SystemMessage, HumanMessage
 from app.core.llm import get_llm
+from app.core.safety import ContentPolicyError, DIAMOND_SAFETY_MANDATE, assert_safe_user_content, assert_safe_model_output
 from app.core.guardrails import record_token_usage
 from app.tools.roadmap_store import save_roadmap_and_days
 from app.agents.state import RoadmapStructurePlan, DayObjective
@@ -17,11 +18,13 @@ def run_roadmap_structure_agent(
     Agent 1: Roadmap Structure Agent (Root Planner)
     Uses live LLM to partition any syllabus/topic into Day 1 ... Day N objectives.
     """
+    assert_safe_user_content({"domain_context": domain_context, "skill_level": skill_level})
     llm = get_llm(temperature=0.2)
     days = []
 
     if llm:
         system_prompt = (
+            f"{DIAMOND_SAFETY_MANDATE}\n\n"
             "You are the universal Roadmap Structure Agent (Root Planner) for Daari. "
             "You design world-class, rigorous, chronological learning roadmaps for ANY subject, skill, craft, science, or discipline "
             "(e.g. Computer Science, Music, Organic Chemistry, Kubernetes, Digital Marketing, Quantum Computing, Guitar, Neuroscience, French, etc.). "
@@ -53,6 +56,9 @@ def run_roadmap_structure_agent(
                     "description": d.description,
                     "learning_objectives": d.learning_objectives
                 })
+            assert_safe_model_output(days)
+        except ContentPolicyError:
+            raise
         except Exception as err:
             print(f"[Agent 1] LLM invocation error (falling back): {err}")
 

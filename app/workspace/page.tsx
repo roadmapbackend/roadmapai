@@ -12,10 +12,12 @@ import {
   getDomainTopicsForDay,
   generateDomainDays,
   buildSampleDays,
+  buildFallbackConceptGraph,
   updateTopicStatusInSupabase,
   RoadmapSummary,
   TokenQuotaExceededError,
 } from "@/lib/supabase-roadmap";
+import type { RoadmapConceptGraph } from "@/lib/curriculum-graph";
 import { showTelemetryToast } from "@/components/ui/telemetry-toast";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -46,6 +48,7 @@ import {
   ZoomOut,
 } from "@/components/ui/icons";
 import { RoadmapRail } from "@/components/roadmap-rail";
+import { RoadmapGraph, type GraphTopicItem } from "@/components/roadmap-graph";
 import { MasterclassViewer } from "@/components/masterclass-viewer";
 
 interface Topic {
@@ -91,6 +94,8 @@ function WorkspaceContent() {
   const [userRoadmaps, setUserRoadmaps] = useState<RoadmapSummary[]>([]);
   const [currentRoadmap, setCurrentRoadmap] = useState<any>(null);
   const [roadmapDays, setRoadmapDays] = useState<DayNode[]>([]);
+  const [conceptGraph, setConceptGraph] = useState<RoadmapConceptGraph | null>(null);
+  const [needsReviewIds, setNeedsReviewIds] = useState<Set<string>>(() => new Set());
   const [selectedDayId, setSelectedDayId] = useState<string | null>(null);
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
   const [currentLesson, setCurrentLesson] = useState<LessonData | null>(null);
@@ -258,6 +263,8 @@ function WorkspaceContent() {
 
     setCurrentRoadmap(customMeta);
     setRoadmapDays(mockDays);
+    const graph = buildFallbackConceptGraph(mockDays);
+    setConceptGraph(graph);
 
     if (mockDays.length > 0) {
       setSelectedDayId(mockDays[0].id);
@@ -272,6 +279,8 @@ function WorkspaceContent() {
           skillLevel: "intermediate",
           dayNumber: mockDays[0].day_number,
           totalDays: totalDays,
+          graphOverride: graph,
+          daysOverride: mockDays,
         });
       }
     }
@@ -306,6 +315,8 @@ function WorkspaceContent() {
       status: "active",
     });
     setRoadmapDays(mockDays);
+    const graph = buildFallbackConceptGraph(mockDays);
+    setConceptGraph(graph);
 
     if (mockDays.length > 0) {
       setSelectedDayId(mockDays[0].id);
@@ -320,6 +331,8 @@ function WorkspaceContent() {
           skillLevel: "intermediate",
           dayNumber: mockDays[0].day_number,
           totalDays: 7,
+          graphOverride: graph,
+          daysOverride: mockDays,
         });
       }
     }
@@ -333,6 +346,8 @@ function WorkspaceContent() {
 
       setCurrentRoadmap(matched);
       setRoadmapDays(mockDays);
+      const graph = buildFallbackConceptGraph(mockDays);
+      setConceptGraph(graph);
       const startDay = mockDays.find((d) => d.topics.some((t) => t.id === queryTopicId)) ?? mockDays[0];
       const startTopic = startDay?.topics.find((t) => t.id === queryTopicId) ?? startDay?.topics[0];
       if (startDay && startTopic) {
@@ -346,6 +361,8 @@ function WorkspaceContent() {
           skillLevel: matched.skill_level,
           dayNumber: startDay.day_number,
           totalDays: matched.total_days,
+          graphOverride: graph,
+          daysOverride: mockDays,
         });
       }
       return;
@@ -356,6 +373,27 @@ function WorkspaceContent() {
       if (result && result.roadmap) {
         setCurrentRoadmap(result.roadmap);
         setRoadmapDays(result.days as DayNode[]);
+        const graph = result.conceptGraph ?? buildFallbackConceptGraph(result.days);
+        setConceptGraph(graph);
+        try {
+          const { data: stateRows } = await supabase
+            .from("learner_topic_state")
+            .select("topic_id, mastery_avg, misconceptions")
+            .eq("roadmap_id", roadmapId);
+          if (Array.isArray(stateRows)) {
+            const reviewSet = new Set<string>(
+              stateRows
+                .filter(
+                  (r: { topic_id: string; mastery_avg?: number; misconceptions?: unknown[] }) =>
+                    Number(r.mastery_avg) < 70 || (Array.isArray(r.misconceptions) && r.misconceptions.length > 0)
+                )
+                .map((r: { topic_id: string }) => String(r.topic_id))
+            );
+            setNeedsReviewIds(reviewSet);
+          }
+        } catch {
+          // non-fatal if table not yet migrated
+        }
         if (result.days.length > 0) {
           // Find where user stopped: first topic with status !== 'completed'
           let resumeDay = result.days[0];
@@ -415,6 +453,8 @@ function WorkspaceContent() {
       skillLevel?: string;
       dayNumber?: number;
       totalDays?: number;
+      graphOverride?: RoadmapConceptGraph;
+      daysOverride?: DayNode[];
     }
   ) {
     if (!topicId) return;
@@ -440,6 +480,19 @@ function WorkspaceContent() {
 
     setIsLoadingLesson(true);
     const domain = options?.domainCtx || currentRoadmap?.domain_context || "Computer Science";
+    const activeGraph = options?.graphOverride ?? conceptGraph;
+    const activeDays = options?.daysOverride ?? roadmapDays;
+    const titleById = new Map<string, string>();
+    activeDays.forEach((d) => d.topics.forEach((t) => titleById.set(t.id, t.title.replace(/^Topic\s+\d+:\s*/i, "").trim())));
+    const prereqTitles = (activeGraph?.edges ?? [])
+      .filter((e) => e.toId === topicId)
+      .map((e) => titleById.get(e.fromId))
+      .filter((t): t is string => Boolean(t));
+    const nextTitles = (activeGraph?.edges ?? [])
+      .filter((e) => e.fromId === topicId)
+      .map((e) => titleById.get(e.toId))
+      .filter((t): t is string => Boolean(t));
+
     const lessonOptions = {
       topicDesc: options?.topicDesc || "",
       dailyHours: options?.dailyHours || currentRoadmap?.daily_hours_commitment || 2.0,
@@ -447,6 +500,8 @@ function WorkspaceContent() {
       estimatedMinutes: options?.estimatedMinutes,
       dayNumber: options?.dayNumber,
       totalDays: options?.totalDays || currentRoadmap?.total_days || 7,
+      prereqTitles,
+      nextTitles,
     };
 
     try {
@@ -676,6 +731,7 @@ function WorkspaceContent() {
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <TabsList>
                       <TabsTrigger value="lesson">Lesson</TabsTrigger>
+                      <TabsTrigger value="map">Map</TabsTrigger>
                       <TabsTrigger value="code">Code</TabsTrigger>
                       <TabsTrigger value="citations">Citations</TabsTrigger>
                       <TabsTrigger value="courses">Courses</TabsTrigger>
@@ -738,7 +794,46 @@ function WorkspaceContent() {
                   </div>
                 </div>
 
+                {/* Map Tab: Interactive Prerequisite Knowledge Graph (independent of lesson loading/zoom) */}
+                <TabsContent value="map" className="mt-6">
+                  {conceptGraph ? (
+                    <RoadmapGraph
+                      topics={roadmapDays.flatMap((d) =>
+                        d.topics.map((t): GraphTopicItem => ({
+                          id: t.id,
+                          dayId: d.id,
+                          dayNumber: d.day_number,
+                          topicNumber: t.topic_number,
+                          title: t.title,
+                          description: t.description,
+                          estimatedMinutes: t.estimated_minutes,
+                          status: t.status,
+                        }))
+                      )}
+                      graph={conceptGraph}
+                      selectedTopicId={selectedTopicId}
+                      needsReviewIds={needsReviewIds}
+                      domainContext={currentRoadmap?.domain_context}
+                      skillLevel={currentRoadmap?.skill_level}
+                      onOpenTopic={(dayId, topicId) => {
+                        const day = roadmapDays.find((d) => d.id === dayId);
+                        const topic = day?.topics.find((t) => t.id === topicId);
+                        if (day && topic) {
+                          handleSelectTopic(day.id, topic);
+                          setActiveTab("lesson");
+                        }
+                      }}
+                      onToggleComplete={(topicId, dayId) => handleToggleTopicCompleted(topicId, dayId)}
+                    />
+                  ) : (
+                    <div className="py-20 text-center text-sm text-muted-foreground">
+                      Generating knowledge graph...
+                    </div>
+                  )}
+                </TabsContent>
+
                 {/* Lesson Body with Zoom capability */}
+                {activeTab !== "map" && (
                 <div 
                   className="mt-6 transition-[zoom] duration-200 origin-top-left"
                   style={{ zoom: textZoom / 100 }}
@@ -757,12 +852,26 @@ function WorkspaceContent() {
                             markdown={currentLesson.content_markdown} 
                             skillLevel={currentRoadmap?.skill_level}
                             dailyHours={currentRoadmap?.daily_hours_commitment}
-                            estimatedMinutes={
-                              roadmapDays
-                                .find((d) => d.id === selectedDayId)
-                                ?.topics.find((t) => t.id === selectedTopicId)
-                                ?.estimated_minutes
-                            }
+                            estimatedMinutes={selectedTopic?.estimated_minutes}
+                            socraticHref={(() => {
+                              if (!selectedTopicId || !selectedDay || !selectedTopic) return undefined;
+                              const params = new URLSearchParams();
+                              if (selectedTopic.title) params.set("title", selectedTopic.title);
+                              if (currentRoadmap?.domain_context) params.set("domain", currentRoadmap.domain_context);
+                              if (selectedTopic.description) params.set("desc", selectedTopic.description);
+                              if (selectedDay.day_number) params.set("day", String(selectedDay.day_number));
+                              if (selectedTopic.estimated_minutes) params.set("minutes", String(selectedTopic.estimated_minutes));
+                              return `/classroom/${selectedTopicId}?${params.toString()}`;
+                            })()}
+                            onRetrievalPassed={() => {
+                              if (selectedTopicId && selectedDayId && selectedTopic?.status !== "completed") {
+                                showTelemetryToast({
+                                  type: "success",
+                                  title: "Check passed",
+                                  message: "You can test deeper in Socratic AI or mark this topic complete.",
+                                });
+                              }
+                            }}
                           />
                         </div>
                       </TabsContent>
@@ -882,6 +991,7 @@ function WorkspaceContent() {
                     </div>
                   )}
                 </div>
+                )}
               </Tabs>
             </Card>
           </div>
