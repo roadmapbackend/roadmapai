@@ -19,7 +19,9 @@ export function checkSameOrigin(req: NextRequest): { ok: true } | { ok: false; e
   const host = req.headers.get("host");
   if (!origin || !host) return { ok: true };
   try {
-    if (new URL(origin).host !== host) {
+    const requestOrigin = new URL(origin);
+    const publicOrigin = process.env.DAARI_PUBLIC_ORIGIN;
+    if (requestOrigin.host !== host && origin !== publicOrigin) {
       return { ok: false, error: "Cross-origin request rejected." };
     }
     return { ok: true };
