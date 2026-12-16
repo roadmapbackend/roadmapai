@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isRazorpayConfigured } from "@/lib/billing/razorpay";
 import { FREE_ROADMAP_TOKEN_BUDGET, ORDERED_PAID_TIERS } from "@/lib/billing/tiers";
+import { hasUsedFreeRoadmap } from "@/lib/server-auth";
 
 export async function GET() {
   const supabase = await createClient();
@@ -14,7 +15,6 @@ export async function GET() {
     return NextResponse.json({ error: "Please sign in to continue." }, { status: 401 });
   }
 
-  let freeRoadmapAvailable = true;
   let roadmapsList: Array<{
     id: string;
     title: string;
@@ -65,18 +65,7 @@ export async function GET() {
     }));
   }
 
-  // Check free_roadmap_claimed on profiles (fallback to roadmapsList.length === 0)
-  const profileRes = await supabase
-    .from("profiles")
-    .select("free_roadmap_claimed")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (!profileRes.error && profileRes.data && typeof profileRes.data.free_roadmap_claimed === "boolean") {
-    freeRoadmapAvailable = !profileRes.data.free_roadmap_claimed;
-  } else {
-    freeRoadmapAvailable = roadmapsList.length === 0;
-  }
+  let freeRoadmapAvailable = !(await hasUsedFreeRoadmap(supabase, user.id));
 
   // Check risk restriction + free token budget via admin if available
   let riskRestricted = false;
@@ -92,7 +81,7 @@ export async function GET() {
       freeRoadmapAvailable = false;
       freeRoadmapTokens = 0;
     } else if (riskRow?.risk_band === "medium" && typeof budgetRow?.max_tokens_monthly === "number") {
-      freeRoadmapTokens = budgetRow.max_tokens_monthly;
+      freeRoadmapTokens = Math.min(FREE_ROADMAP_TOKEN_BUDGET, budgetRow.max_tokens_monthly);
       if (freeRoadmapTokens <= 0) {
         riskRestricted = true;
         freeRoadmapAvailable = false;

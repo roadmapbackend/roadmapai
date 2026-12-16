@@ -5,7 +5,13 @@ import { saveRoadmapToSupabase } from "@/lib/supabase-roadmap";
 import { useCurrentUser } from "@/lib/use-current-user";
 import { usePageTransition } from "@/components/page-transition";
 import { GPayCheckoutSheet } from "@/components/billing/gpay-checkout-sheet";
-import { recommendTierForSchedule, ROADMAP_TIERS, type PaidRoadmapTier } from "@/lib/billing/tiers";
+import {
+  FREE_ROADMAP_MAX_DAYS,
+  FREE_ROADMAP_TOKEN_BUDGET,
+  recommendTierForSchedule,
+  ROADMAP_TIERS,
+  type PaidRoadmapTier,
+} from "@/lib/billing/tiers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NumberStepper } from "@/components/ui/number-stepper";
@@ -44,19 +50,22 @@ export function CreateRoadmapDialog() {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<"details" | "gpay">("details");
   const [subject, setSubject] = useState("");
-  const [days, setDays] = useState(14);
+  const [days, setDays] = useState(FREE_ROADMAP_MAX_DAYS);
   const [hours, setHours] = useState(2);
   const [skillLevel, setSkillLevel] = useState<SkillLevel>("intermediate");
   const [priorKnowledge, setPriorKnowledge] = useState("");
   const [isBuilding, setIsBuilding] = useState(false);
 
   const [freeAvailable, setFreeAvailable] = useState<boolean>(true);
-  const [freeTokens, setFreeTokens] = useState<number>(250_000);
+  const [freeTokens, setFreeTokens] = useState<number>(FREE_ROADMAP_TOKEN_BUDGET);
   const [unusedPaidOrder, setUnusedPaidOrder] = useState<{
     id: string;
     tier: PaidRoadmapTier;
     token_budget: number;
   } | null>(null);
+
+  const tooLongForFree = days > FREE_ROADMAP_MAX_DAYS;
+  const needsPayment = !unusedPaidOrder && (!freeAvailable || tooLongForFree);
 
   const userId = user?.id;
 
@@ -159,9 +168,9 @@ export function CreateRoadmapDialog() {
     } catch (err) {
       console.error("Creating the path failed:", err);
       const message = err instanceof Error ? err.message : "Something went wrong. Please try again.";
-      const needsPayment = /pay with google pay|payment|already been used|restricted/i.test(message);
-      if (needsPayment && !paidOrderId) {
-        setFreeAvailable(false);
+      const paymentRequired = /pay with google pay|payment|already been used|restricted/i.test(message);
+      if (paymentRequired && !paidOrderId) {
+        void refreshBillingState();
         setStep("gpay");
         showTelemetryToast({
           type: "info",
@@ -192,7 +201,7 @@ export function CreateRoadmapDialog() {
       return;
     }
 
-    if (!freeAvailable) {
+    if (needsPayment) {
       setStep("gpay");
       return;
     }
@@ -240,15 +249,31 @@ export function CreateRoadmapDialog() {
                   {unusedPaidOrder.token_budget.toLocaleString()} tokens).
                 </span>
               </div>
-            ) : freeAvailable ? (
+            ) : freeAvailable && !tooLongForFree ? (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.07] px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
                 <ShieldCheck className="size-4 shrink-0" />
-                <span>First roadmap is free ({freeTokens.toLocaleString()} tokens included).</span>
+                <span>
+                  First roadmap is free, up to {FREE_ROADMAP_MAX_DAYS} days ({freeTokens.toLocaleString()} tokens included).
+                </span>
               </div>
             ) : (
               <div className="flex items-center gap-2 rounded-xl border border-orange-500/35 bg-orange-500/[0.07] px-3 py-2 text-xs text-orange-700 dark:text-orange-300">
                 <ShieldCheck className="size-4 shrink-0" />
-                <span>Next step: pick a roadmap token tier and pay once via Google Pay.</span>
+                {freeAvailable ? (
+                  <span>
+                    Your free roadmap covers up to {FREE_ROADMAP_MAX_DAYS} days.{" "}
+                    <button
+                      type="button"
+                      onClick={() => setDays(FREE_ROADMAP_MAX_DAYS)}
+                      className="font-semibold underline underline-offset-2 cursor-pointer"
+                    >
+                      Use {FREE_ROADMAP_MAX_DAYS} days
+                    </button>{" "}
+                    or pay once for {days}.
+                  </span>
+                ) : (
+                  <span>Next step: pick a roadmap token tier and pay once via Google Pay.</span>
+                )}
               </div>
             )}
 
@@ -306,7 +331,7 @@ export function CreateRoadmapDialog() {
                     <Loader2 className="size-4 animate-spin" />
                     Building
                   </>
-                ) : !freeAvailable && !unusedPaidOrder ? (
+                ) : needsPayment ? (
                   <>
                     Choose tier &amp; Pay with GPay
                     <ArrowRight className="size-4" />

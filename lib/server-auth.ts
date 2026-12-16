@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkAndRecordVelocity } from "@/lib/security/rate-limit";
 import { extractClientIp, hmacSignal } from "@/lib/security/signals";
-import { FREE_ROADMAP_TOKEN_BUDGET, type RoadmapTier } from "@/lib/billing/tiers";
+import { FREE_ROADMAP_MAX_DAYS, FREE_ROADMAP_TOKEN_BUDGET, type RoadmapTier } from "@/lib/billing/tiers";
 import { totalTokens, type TokenUsage } from "@/lib/usage";
 
 type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
@@ -36,9 +36,27 @@ export type AuthQuotaResult =
     }
   | { ok: false; response: NextResponse };
 
+/**
+ * True once the learner's free roadmap is gone: the slot is claimed (survives deleting the roadmap),
+ * or they own a roadmap that no paid order covers. If neither can be read, assume it is used.
+ */
+export async function hasUsedFreeRoadmap(supabase: SupabaseServerClient, userId: string): Promise<boolean> {
+  const [profile, unpaid] = await Promise.all([
+    supabase.from("profiles").select("free_roadmap_claimed").eq("id", userId).maybeSingle(),
+    supabase.from("roadmaps").select("id").eq("user_id", userId).is("order_id", null).limit(1),
+  ]);
+
+  if (profile.error || unpaid.error) {
+    console.error("[hasUsedFreeRoadmap] check failed:", profile.error?.message ?? unpaid.error?.message);
+    return true;
+  }
+  return profile.data?.free_roadmap_claimed === true || unpaid.data.length > 0;
+}
+
 export async function resolveRoadmapCreationEntitlement(
   supabase: SupabaseServerClient,
   userId: string,
+  totalDays: number,
   orderId?: string | null
 ): Promise<
   | { ok: true; entitlement: RoadmapEntitlement }
@@ -89,23 +107,7 @@ export async function resolveRoadmapCreationEntitlement(
   }
 
   // Free starter roadmap check (1 per user, restricted on high-risk or unverified medium-risk accounts)
-  let freeClaimed = false;
-  const profileRes = await supabase
-    .from("profiles")
-    .select("free_roadmap_claimed")
-    .eq("id", userId)
-    .maybeSingle();
-
-  if (!profileRes.error && profileRes.data && typeof profileRes.data.free_roadmap_claimed === "boolean") {
-    freeClaimed = profileRes.data.free_roadmap_claimed;
-  } else {
-    const { data: existingRoadmaps } = await supabase
-      .from("roadmaps")
-      .select("id")
-      .eq("user_id", userId)
-      .limit(1);
-    freeClaimed = Boolean(existingRoadmaps && existingRoadmaps.length > 0);
-  }
+  const freeClaimed = await hasUsedFreeRoadmap(supabase, userId);
 
   if (freeClaimed) {
     return {
@@ -113,6 +115,15 @@ export async function resolveRoadmapCreationEntitlement(
       status: 402,
       code: "PAYMENT_REQUIRED",
       error: "Your free first roadmap has already been used. Select a roadmap tier and pay with Google Pay to continue.",
+    };
+  }
+
+  if (totalDays > FREE_ROADMAP_MAX_DAYS) {
+    return {
+      ok: false,
+      status: 402,
+      code: "FREE_DAYS_LIMIT",
+      error: `The free roadmap covers up to ${FREE_ROADMAP_MAX_DAYS} days. Shorten it, or select a tier and pay with Google Pay.`,
     };
   }
 
@@ -131,7 +142,7 @@ export async function resolveRoadmapCreationEntitlement(
       };
     }
     if (riskRow?.risk_band === "medium" && typeof budgetRow?.max_tokens_monthly === "number") {
-      freeBudget = budgetRow.max_tokens_monthly;
+      freeBudget = Math.min(FREE_ROADMAP_TOKEN_BUDGET, budgetRow.max_tokens_monthly);
       if (freeBudget <= 0) {
         return {
           ok: false,
@@ -169,6 +180,8 @@ export async function requireAuthAndQuota(
     roadmapId?: string | null;
     topicId?: string | null;
     orderId?: string | null;
+    /** Length of the roadmap being created (roadmap_plan only) */
+    totalDays?: number;
   }
 ): Promise<AuthQuotaResult> {
   if (options?.req) {
@@ -241,7 +254,12 @@ export async function requireAuthAndQuota(
 
   // Roadmap creation gate (first roadmap free OR paid GPay order)
   if (options?.eventType === "roadmap_plan") {
-    const ent = await resolveRoadmapCreationEntitlement(supabase, user.id, options.orderId);
+    const ent = await resolveRoadmapCreationEntitlement(
+      supabase,
+      user.id,
+      options.totalDays ?? Infinity,
+      options.orderId
+    );
     if (!ent.ok) {
       return {
         ok: false,

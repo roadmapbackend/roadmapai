@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
     throw err;
   }
 
-  const ent = await resolveRoadmapCreationEntitlement(supabase, user.id, orderId);
+  const ent = await resolveRoadmapCreationEntitlement(supabase, user.id, totalDays, orderId);
   if (!ent.ok) {
     return NextResponse.json({ error: ent.error, code: ent.code }, { status: ent.status });
   }
@@ -67,8 +67,15 @@ export async function POST(req: NextRequest) {
 
   if (ent.entitlement.isFreeTrial) {
     if (admin) {
-      const { data: claimed } = await admin.rpc("claim_free_roadmap_slot", { p_user_id: user.id });
-      if (claimed === false) {
+      const { data: claimed, error: claimError } = await admin.rpc("claim_free_roadmap_slot", { p_user_id: user.id });
+      if (claimError) {
+        console.error("[/api/roadmap/provision] free slot claim failed:", claimError.message);
+        return NextResponse.json(
+          { error: "Could not check your free roadmap. Please try again.", code: "PROVISION_FAILED" },
+          { status: 503 }
+        );
+      }
+      if (claimed !== true) {
         return NextResponse.json(
           {
             error: "Your free first roadmap has already been claimed. Pay via Google Pay to create another.",

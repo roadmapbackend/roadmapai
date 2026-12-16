@@ -1,8 +1,6 @@
 export type PaidRoadmapTier = "sprint" | "mastery" | "deep";
 export type RoadmapTier = "free_trial" | PaidRoadmapTier;
 
-export const FREE_ROADMAP_TOKEN_BUDGET = 250_000;
-
 export interface RoadmapTierConfig {
   id: PaidRoadmapTier;
   name: string;
@@ -18,7 +16,7 @@ export const ROADMAP_TIERS: Record<PaidRoadmapTier, RoadmapTierConfig> = {
   sprint: {
     id: "sprint",
     name: "Sprint",
-    tokenBudget: 100_000,
+    tokenBudget: 75_000,
     amountPaise: 9_900,
     displayPrice: "₹99",
     recommendedDays: "3–7 days",
@@ -27,9 +25,9 @@ export const ROADMAP_TIERS: Record<PaidRoadmapTier, RoadmapTierConfig> = {
   mastery: {
     id: "mastery",
     name: "Mastery",
-    tokenBudget: 350_000,
-    amountPaise: 24_900,
-    displayPrice: "₹249",
+    tokenBudget: 260_000,
+    amountPaise: 14_900,
+    displayPrice: "₹149",
     recommendedDays: "14–30 days",
     badge: "Most popular",
     description: "Balanced curriculum with full lessons and Socratic coaching.",
@@ -37,13 +35,18 @@ export const ROADMAP_TIERS: Record<PaidRoadmapTier, RoadmapTierConfig> = {
   deep: {
     id: "deep",
     name: "Deep Dive",
-    tokenBudget: 800_000,
-    amountPaise: 49_900,
-    displayPrice: "₹499",
+    tokenBudget: 600_000,
+    amountPaise: 26_900,
+    displayPrice: "₹269",
     recommendedDays: "45–90+ days",
     description: "Heavy multi-month roadmap with high daily study depth and remediation.",
   },
 };
+
+/** Allowance of the one free roadmap. Also enforced by protect_roadmap_billing_columns() in the database. */
+export const FREE_ROADMAP_TOKEN_BUDGET = 50_000;
+/** Longest free roadmap, matching Sprint's recommended length */
+export const FREE_ROADMAP_MAX_DAYS = 7;
 
 export const ORDERED_PAID_TIERS: RoadmapTierConfig[] = [
   ROADMAP_TIERS.sprint,

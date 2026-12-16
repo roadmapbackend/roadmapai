@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from app.core.security import get_current_user_id
-from app.core.guardrails import check_user_token_budget
+from app.core.guardrails import check_user_token_budget, claim_free_roadmap
 from app.agents.roadmap_structure_agent import run_roadmap_structure_agent
 from app.agents.daily_structure_agent import run_daily_structure_agent
 from app.agents.daily_teacher_agent import run_daily_teacher_agent
@@ -32,6 +32,7 @@ def generate_roadmap(
     Step 1: Activates Agent 1 (Roadmap Structure Agent) to create master roadmap and days.
     """
     check_user_token_budget(user_id, estimated_tokens=1500)
+    claim_free_roadmap(user_id, req.total_days)
     result = run_roadmap_structure_agent(
         user_id=user_id,
         domain_context=req.domain_context,

@@ -67,6 +67,30 @@ def check_user_token_budget(user_id: str, estimated_tokens: int = 2000) -> bool:
         print(f"[Guardrails] check_user_token_budget notice (non-fatal): {exc}")
         return True
 
+FREE_ROADMAP_MAX_DAYS = 7  # keep in sync with lib/billing/tiers.ts
+
+def claim_free_roadmap(user_id: str, total_days: int) -> None:
+    """
+    Uses up the learner's single free roadmap. Raises HTTP 402 if it is already gone
+    or the requested roadmap is too long to be free.
+    Paid roadmaps are created through the web app, which redeems the Google Pay order.
+    """
+    if total_days > FREE_ROADMAP_MAX_DAYS:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"The free roadmap covers up to {FREE_ROADMAP_MAX_DAYS} days. Shorten it, or select a tier and pay with Google Pay."
+        )
+    supabase = get_supabase_admin()
+    unpaid = supabase.table("roadmaps").select("id").eq("user_id", user_id).is_("order_id", "null").limit(1).execute()
+    if not unpaid.data:
+        claimed = supabase.rpc("claim_free_roadmap_slot", {"p_user_id": user_id}).execute()
+        if claimed.data is True:
+            return
+    raise HTTPException(
+        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+        detail="Your free first roadmap has already been used. Select a roadmap tier and pay with Google Pay to continue."
+    )
+
 def record_token_usage(user_id: str, prompt_tokens: int, completion_tokens: int, agent_name: str, latency_ms: int = 0):
     """
     Increments token usage in Supabase and records an agent audit log.

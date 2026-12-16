@@ -261,6 +261,7 @@ export async function POST(req: NextRequest) {
     req,
     eventType: "roadmap_plan",
     orderId,
+    totalDays,
   });
   if (!auth.ok) return auth.response;
 
