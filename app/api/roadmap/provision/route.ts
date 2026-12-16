@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
         );
       }
     }
-  } else if (!admin || !ent.entitlement.orderId) {
+  } else if (!ent.entitlement.billingExempt && (!admin || !ent.entitlement.orderId)) {
     return NextResponse.json(
       { error: "Server configuration required to provision a paid roadmap order." },
       { status: 503 }

@@ -3,7 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isRazorpayConfigured } from "@/lib/billing/razorpay";
 import { FREE_ROADMAP_TOKEN_BUDGET, ORDERED_PAID_TIERS } from "@/lib/billing/tiers";
-import { hasUsedFreeRoadmap } from "@/lib/server-auth";
+import { hasUsedFreeRoadmap, isBillingExempt } from "@/lib/server-auth";
 
 export async function GET() {
   const supabase = await createClient();
@@ -65,6 +65,7 @@ export async function GET() {
     }));
   }
 
+  const billingExempt = await isBillingExempt(supabase, user.id);
   let freeRoadmapAvailable = !(await hasUsedFreeRoadmap(supabase, user.id));
 
   // Check risk restriction + free token budget via admin if available
@@ -104,6 +105,7 @@ export async function GET() {
   const unusedPaidOrder = orders.find((o) => o.purpose === "new_roadmap" && o.status === "paid") ?? null;
 
   return NextResponse.json({
+    billingExempt,
     freeRoadmapAvailable,
     freeRoadmapTokens,
     riskRestricted,

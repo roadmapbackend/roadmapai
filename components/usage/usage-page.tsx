@@ -39,6 +39,7 @@ interface OrderRow {
 }
 
 interface BillingOverview {
+  billingExempt?: boolean;
   freeRoadmapAvailable: boolean;
   freeRoadmapTokens: number;
   riskRestricted: boolean;
@@ -142,7 +143,9 @@ export function UsagePage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold text-foreground">
-                      {overview.freeRoadmapAvailable
+                      {overview.billingExempt
+                        ? "Test account: no roadmap limit and no payment"
+                        : overview.freeRoadmapAvailable
                         ? `Your first roadmap is free (${number.format(overview.freeRoadmapTokens)} tokens)`
                         : overview.riskRestricted
                         ? "Free starter roadmap is restricted on this account"

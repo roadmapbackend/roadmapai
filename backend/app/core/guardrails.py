@@ -75,12 +75,15 @@ def claim_free_roadmap(user_id: str, total_days: int) -> None:
     or the requested roadmap is too long to be free.
     Paid roadmaps are created through the web app, which redeems the Google Pay order.
     """
+    supabase = get_supabase_admin()
+    exempt = supabase.table("profiles").select("billing_exempt").eq("id", user_id).limit(1).execute()
+    if exempt.data and exempt.data[0].get("billing_exempt") is True:
+        return  # test account: no limit, no payment
     if total_days > FREE_ROADMAP_MAX_DAYS:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             detail=f"The free roadmap covers up to {FREE_ROADMAP_MAX_DAYS} days. Shorten it, or select a tier and pay with Google Pay."
         )
-    supabase = get_supabase_admin()
     unpaid = supabase.table("roadmaps").select("id").eq("user_id", user_id).is_("order_id", "null").limit(1).execute()
     if not unpaid.data:
         claimed = supabase.rpc("claim_free_roadmap_slot", {"p_user_id": user_id}).execute()

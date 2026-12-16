@@ -172,3 +172,29 @@ test("Razorpay reconcile: at most once per interval, only while unpaid", async (
   await db.query("update roadmap_orders set status = 'paid', last_reconciled_at = null where id = $1", [order.id]);
   assert.equal(await claim(), false, "paid orders are not reconciled");
 });
+
+test("test accounts: unlimited roadmaps of any length without payment", async () => {
+  const u = await newUser();
+  await as(null); // SQL editor
+  await db.query("update profiles set billing_exempt = true where id = $1", [u]);
+  for (const role of ["authenticated", "service_role"]) {
+    await as(role, u);
+    for (const days of [7, 30, 90]) {
+      const rm = await insertRoadmap(u, { total_days: days });
+      assert.equal(rm.error, undefined, `${role} ${days} days: ${rm.error}`);
+      assert.equal(rm.tier, "deep");
+      assert.equal(rm.token_budget, 600000);
+      assert.equal(rm.is_free_trial, false);
+    }
+  }
+  assert.equal(Number((await one("select count(*) c from roadmaps where user_id = $1", [u])).c), 6);
+});
+
+test("users cannot make themselves exempt", async () => {
+  const u = await newUser();
+  await as("authenticated", u);
+  await db.query("update profiles set billing_exempt = true where id = $1", [u]);
+  assert.equal((await one("select billing_exempt e from profiles where id = $1", [u])).e, false);
+  await insertRoadmap(u);
+  assert.match((await insertRoadmap(u)).error, /PAYMENT_REQUIRED/);
+});

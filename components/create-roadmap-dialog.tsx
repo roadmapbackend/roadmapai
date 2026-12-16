@@ -57,6 +57,7 @@ export function CreateRoadmapDialog() {
   const [isBuilding, setIsBuilding] = useState(false);
 
   const [freeAvailable, setFreeAvailable] = useState<boolean>(true);
+  const [billingExempt, setBillingExempt] = useState(false);
   const [freeTokens, setFreeTokens] = useState<number>(FREE_ROADMAP_TOKEN_BUDGET);
   const [unusedPaidOrder, setUnusedPaidOrder] = useState<{
     id: string;
@@ -65,7 +66,7 @@ export function CreateRoadmapDialog() {
   } | null>(null);
 
   const tooLongForFree = days > FREE_ROADMAP_MAX_DAYS;
-  const needsPayment = !unusedPaidOrder && (!freeAvailable || tooLongForFree);
+  const needsPayment = !billingExempt && !unusedPaidOrder && (!freeAvailable || tooLongForFree);
 
   const userId = user?.id;
 
@@ -75,10 +76,12 @@ export function CreateRoadmapDialog() {
       const res = await fetch("/api/billing/status", { cache: "no-store" });
       if (!res.ok) return;
       const data = (await res.json()) as {
+        billingExempt?: boolean;
         freeRoadmapAvailable?: boolean;
         freeRoadmapTokens?: number;
         unusedPaidOrder?: { id: string; tier: PaidRoadmapTier; token_budget: number } | null;
       };
+      setBillingExempt(data.billingExempt === true);
       if (typeof data.freeRoadmapAvailable === "boolean") {
         setFreeAvailable(data.freeRoadmapAvailable);
       }
@@ -196,7 +199,7 @@ export function CreateRoadmapDialog() {
     e.preventDefault();
     if (!subject.trim() || !userId || isBuilding) return;
 
-    if (unusedPaidOrder?.id) {
+    if (unusedPaidOrder?.id && !billingExempt) {
       await buildRoadmap(unusedPaidOrder.id);
       return;
     }
@@ -241,7 +244,12 @@ export function CreateRoadmapDialog() {
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-6 space-y-5 text-sm">
-            {unusedPaidOrder ? (
+            {billingExempt ? (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.07] px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+                <ShieldCheck className="size-4 shrink-0" />
+                <span>Test account: no roadmap limit and no payment.</span>
+              </div>
+            ) : unusedPaidOrder ? (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
                 <ShieldCheck className="size-4 shrink-0" />
                 <span>

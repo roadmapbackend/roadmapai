@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkAndRecordVelocity } from "@/lib/security/rate-limit";
 import { extractClientIp, hmacSignal } from "@/lib/security/signals";
-import { FREE_ROADMAP_MAX_DAYS, FREE_ROADMAP_TOKEN_BUDGET, type RoadmapTier } from "@/lib/billing/tiers";
+import { FREE_ROADMAP_MAX_DAYS, FREE_ROADMAP_TOKEN_BUDGET, ROADMAP_TIERS, type RoadmapTier } from "@/lib/billing/tiers";
 import { totalTokens, type TokenUsage } from "@/lib/usage";
 
 type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
@@ -24,6 +24,17 @@ export interface RoadmapEntitlement {
   tokenBudget: number;
   isFreeTrial: boolean;
   orderId: string | null;
+  /** Test account: no roadmap limit and no payment (profiles.billing_exempt) */
+  billingExempt?: boolean;
+}
+
+/**
+ * True for accounts marked profiles.billing_exempt (set only from the SQL editor, never by users).
+ * Read with the user's own client, so RLS limits it to their row. Any read error counts as not exempt.
+ */
+export async function isBillingExempt(supabase: SupabaseServerClient, userId: string): Promise<boolean> {
+  const { data, error } = await supabase.from("profiles").select("billing_exempt").eq("id", userId).maybeSingle();
+  return !error && data?.billing_exempt === true;
 }
 
 export type AuthQuotaResult =
@@ -64,6 +75,20 @@ export async function resolveRoadmapCreationEntitlement(
 > {
   const admin = createAdminClient();
   const cleanOrderId = typeof orderId === "string" && UUID_RE.test(orderId.trim()) ? orderId.trim() : null;
+
+  // Test accounts never pay and are never limited; a paid order they pass is left unused
+  if (await isBillingExempt(supabase, userId)) {
+    return {
+      ok: true,
+      entitlement: {
+        tier: "deep",
+        tokenBudget: ROADMAP_TIERS.deep.tokenBudget,
+        isFreeTrial: false,
+        orderId: null,
+        billingExempt: true,
+      },
+    };
+  }
 
   if (cleanOrderId) {
     const reader = admin ?? supabase;
