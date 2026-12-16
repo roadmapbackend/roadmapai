@@ -33,7 +33,7 @@ function checkMemoryWindow(bucketKey: string, limit: number, windowMs: number, r
  * with an automatic in-memory fallback for local development.
  */
 export async function checkAndRecordVelocity(params: {
-  eventType: "signup" | "roadmap_plan" | "teach" | "structure" | "socratic" | "billing_checkout" | "contact";
+  eventType: "signup" | "roadmap_plan" | "teach" | "structure" | "socratic" | "goal_check" | "billing_checkout" | "contact";
   ipHash?: string | null;
   deviceHash?: string | null;
   userId?: string | null;

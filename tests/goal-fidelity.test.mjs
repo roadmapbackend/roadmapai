@@ -51,3 +51,34 @@ test("the backup template no longer matches 'ai' or 'ml' inside other words", as
   assert.equal(classifyDomain("Next.js"), "web_development");
   assert.equal(classifyDomain("CI/CD pipelines"), "devops_cloud");
 });
+
+test("the AI goal check only asks when it returns a real question and 2+ specific options", async () => {
+  const { parseGoalCheck } = await loadTs("lib/goal-clarify.ts");
+  assert.equal(parseGoalCheck(null), null);
+  assert.equal(parseGoalCheck({ question: "x" }), null);
+  assert.deepEqual(parseGoalCheck({ needs_clarification: false, question: "", options: [] }), { vague: false });
+
+  const physics = parseGoalCheck({
+    needs_clarification: true,
+    question: "Which part of physics do you want to learn?",
+    options: [
+      { label: "Classical mechanics", hint: "Motion, forces, energy", goal: "Classical mechanics: motion, forces and energy" },
+      { label: "Electromagnetism", hint: "Fields, circuits", goal: "Electricity and magnetism" },
+      { label: "Duplicate", hint: "", goal: "electricity and magnetism" },
+      { label: "Too broad", hint: "", goal: "data" },
+      { label: "", hint: "", goal: "No label" },
+      { label: "Quantum", hint: "Wavefunctions", goal: "Introductory quantum mechanics" },
+    ],
+  });
+  assert.equal(physics.vague, true);
+  assert.deepEqual(
+    physics.clarification.options.map((o) => o.label),
+    ["Classical mechanics", "Electromagnetism", "Quantum"]
+  );
+
+  // Says vague but gives nothing usable: plan as typed instead of showing an empty question
+  assert.deepEqual(
+    parseGoalCheck({ needs_clarification: true, question: "Which?", options: [{ label: "A", hint: "", goal: "Only one option" }] }),
+    { vague: false }
+  );
+});

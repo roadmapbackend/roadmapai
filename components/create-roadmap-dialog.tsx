@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { ArrowRight, Loader2, ShieldCheck } from "@/components/ui/icons";
 import { showTelemetryToast } from "@/components/ui/telemetry-toast";
-import { getGoalClarification } from "@/lib/goal-clarify";
+import { getGoalClarification, type GoalClarification } from "@/lib/goal-clarify";
 
 export interface PathPreset {
   subject?: string;
@@ -45,12 +45,17 @@ export function startPath(preset: PathPreset = {}) {
   window.dispatchEvent(new CustomEvent<PathPreset>(OPEN_EVENT, { detail: preset }));
 }
 
+/** Goal checks already answered in this tab, so going back and forth costs nothing */
+const goalCheckCache = new Map<string, GoalClarification | null>();
+
 export function CreateRoadmapDialog() {
   const user = useCurrentUser();
   const { transitionTo } = usePageTransition();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<"details" | "clarify" | "gpay">("details");
   const [customGoal, setCustomGoal] = useState("");
+  const [clarification, setClarification] = useState<GoalClarification | null>(null);
+  const [checkingGoal, setCheckingGoal] = useState(false);
   const [subject, setSubject] = useState("");
   const [days, setDays] = useState(FREE_ROADMAP_MAX_DAYS);
   const [hours, setHours] = useState(2);
@@ -197,7 +202,34 @@ export function CreateRoadmapDialog() {
     }
   };
 
-  const clarification = getGoalClarification(subject);
+  /** Asks the server whether the goal is too broad; null means plan it as typed */
+  const checkGoal = async (goal: string): Promise<GoalClarification | null> => {
+    const key = `${goal.trim().toLowerCase()}|${priorKnowledge.trim().toLowerCase()}`;
+    if (goalCheckCache.has(key)) return goalCheckCache.get(key) ?? null;
+    try {
+      const res = await fetch("/api/roadmap/clarify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal: goal.trim(), priorKnowledge: priorKnowledge.trim() }),
+      });
+      if (res.status === 400) {
+        const data = await res.json().catch(() => ({}));
+        if (data.code) {
+          const policyErr = new Error(data.error || "Please keep topics safe and educational.");
+          policyErr.name = "ContentPolicyViolationError";
+          throw policyErr;
+        }
+      }
+      if (!res.ok) return null;
+      const data = await res.json();
+      const found: GoalClarification | null = data?.vague && data.clarification?.options?.length >= 2 ? data.clarification : null;
+      goalCheckCache.set(key, found);
+      return found;
+    } catch (err) {
+      if (err instanceof Error && err.name === "ContentPolicyViolationError") throw err;
+      return null;
+    }
+  };
 
   /** Pays or builds once the goal is specific enough */
   const proceed = async (goal: string) => {
@@ -220,8 +252,27 @@ export function CreateRoadmapDialog() {
     e.preventDefault();
     if (!subject.trim() || !userId || isBuilding) return;
 
-    // A goal like "data" is too broad to plan well: ask which field first
-    if (clarification) {
+    // A goal like "data" or "physics" is too broad to plan well: ask which part first
+    const known = getGoalClarification(subject);
+    if (known) {
+      setClarification(known);
+      setCustomGoal("");
+      setStep("clarify");
+      return;
+    }
+
+    setCheckingGoal(true);
+    let found: GoalClarification | null = null;
+    try {
+      found = await checkGoal(subject);
+    } catch (err) {
+      showTelemetryToast({ type: "error", title: "Could not use that subject", message: (err as Error).message });
+      return;
+    } finally {
+      setCheckingGoal(false);
+    }
+    if (found) {
+      setClarification(found);
       setCustomGoal("");
       setStep("clarify");
       return;
@@ -418,13 +469,18 @@ export function CreateRoadmapDialog() {
               <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" variant="orange" disabled={isBuilding} className="gap-2">
-                {isBuilding ? (
+              <Button type="submit" variant="orange" disabled={isBuilding || checkingGoal} className="gap-2">
+                {checkingGoal ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    Checking
+                  </>
+                ) : isBuilding ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
                     Building
                   </>
-                ) : clarification ? (
+                ) : getGoalClarification(subject) ? (
                   <>
                     Next
                     <ArrowRight className="size-4" />

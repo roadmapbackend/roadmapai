@@ -9,7 +9,7 @@ import { FREE_ROADMAP_MAX_DAYS, FREE_ROADMAP_TOKEN_BUDGET, ROADMAP_TIERS, type R
 import { totalTokens, type TokenUsage } from "@/lib/usage";
 
 type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
-type AiEventType = "roadmap_plan" | "teach" | "structure" | "socratic";
+type AiEventType = "roadmap_plan" | "teach" | "structure" | "socratic" | "goal_check";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -18,6 +18,7 @@ const RATE_LIMITS: Record<AiEventType, { userLimit: number; ipLimit: number; win
   teach: { userLimit: 20, ipLimit: 40, windowMs: 60 * 1000 },
   structure: { userLimit: 20, ipLimit: 40, windowMs: 60 * 1000 },
   socratic: { userLimit: 24, ipLimit: 48, windowMs: 60 * 1000 },
+  goal_check: { userLimit: 12, ipLimit: 30, windowMs: 10 * 60 * 1000 },
 };
 
 export interface RoadmapEntitlement {

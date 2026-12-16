@@ -163,3 +163,37 @@ export function getGoalClarification(goal: string): GoalClarification | null {
   if (!match) return null;
   return { question: match.question, options: match.options };
 }
+
+/** What the AI goal check decided: ask a follow-up, or plan straight away */
+export type GoalCheckResult = { vague: false } | { vague: true; clarification: GoalClarification };
+
+const clip = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+/**
+ * Checks the AI's answer. A "vague" answer needs a question and at least 2
+ * distinct, specific options; anything less counts as "plan straight away".
+ * Returns null only for an answer that is not the expected shape at all.
+ */
+export function parseGoalCheck(raw: unknown): GoalCheckResult | null {
+  if (!raw || typeof raw !== "object") return null;
+  const v = raw as Record<string, unknown>;
+  if (typeof v.needs_clarification !== "boolean") return null;
+  if (!v.needs_clarification) return { vague: false };
+
+  const seen = new Set<string>();
+  const options: GoalOption[] = [];
+  for (const o of Array.isArray(v.options) ? v.options : []) {
+    const item = (o ?? {}) as Record<string, unknown>;
+    const label = clip(item.label, 48);
+    const goal = clip(item.goal, 140);
+    if (!label || goal.length < 4 || seen.has(goal.toLowerCase())) continue;
+    // An option must itself be specific, or picking it would ask again
+    if (getGoalClarification(goal)) continue;
+    seen.add(goal.toLowerCase());
+    options.push({ label, hint: clip(item.hint, 80), goal });
+    if (options.length === 5) break;
+  }
+  const question = clip(v.question, 140);
+  if (!question || options.length < 2) return { vague: false };
+  return { vague: true, clarification: { question, options } };
+}
