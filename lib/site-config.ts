@@ -1,3 +1,6 @@
+/** Public address of the site, for robots.txt and sitemap.xml */
+export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://daarihq.com").replace(/\/$/, "");
+
 export const SITE_CONFIG = {
   brandName: "Daari",
   legalEntityName:

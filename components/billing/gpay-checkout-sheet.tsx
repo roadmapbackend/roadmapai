@@ -7,6 +7,7 @@ import {
   ORDERED_PAID_TIERS,
   type PaidRoadmapTier,
 } from "@/lib/billing/tiers";
+import { paymentPollDelayMs } from "@/lib/billing/poll";
 
 interface CreatedOrderState {
   internalOrderId: string;
@@ -162,10 +163,13 @@ export function GPayCheckoutSheet({
     return () => window.clearInterval(interval);
   }, [order, orderStatus]);
 
-  // Automatic Amazon-style background polling for QR capture
+  // Checks the payment while the QR is open: often at first, then less often, never in a hidden tab.
+  // The Razorpay webhook marks the order paid; this only notices it (and reconciles as a backup).
   useEffect(() => {
     if (!order || orderStatus !== "awaiting") return;
     let active = true;
+    let timer: number | undefined;
+    const openedAt = Date.now();
     const poll = async () => {
       try {
         const res = await fetch(`/api/billing/gpay/status?orderId=${encodeURIComponent(order.internalOrderId)}`, {
@@ -188,12 +192,29 @@ export function GPayCheckoutSheet({
       }
     };
 
-    const timer = window.setInterval(() => {
-      void poll();
-    }, 2500);
+    const schedule = () => {
+      if (!active) return;
+      if (document.visibilityState === "hidden") return; // resumes on visibilitychange
+      if (new Date(order.expiresAt).getTime() <= Date.now()) return;
+      timer = window.setTimeout(async () => {
+        await poll();
+        schedule();
+      }, paymentPollDelayMs(Date.now() - openedAt));
+    };
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === "visible" && active) {
+        // Back on the tab: check right away, then continue the schedule
+        void poll().then(schedule);
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    schedule();
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [order, orderStatus, onPaid]);
 

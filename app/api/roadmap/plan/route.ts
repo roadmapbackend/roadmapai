@@ -13,6 +13,9 @@ import {
 
 export const maxDuration = 60;
 
+/** All planning must finish inside the 60s request limit, with room to respond */
+const PLAN_BUDGET_MS = 54000;
+
 interface PlannedTopic {
   topic_number: number;
   topic_key: string;
@@ -267,6 +270,7 @@ export async function POST(req: NextRequest) {
 
   const topicRange = recommendedTopicsPerDay(dailyHours);
   const chunkSize = totalDays > 30 ? 15 : 10;
+  const planStarted = Date.now();
 
   const allDays: PlannedDay[] = [];
   const allEdges: PlannedEdge[] = [];
@@ -301,14 +305,19 @@ export async function POST(req: NextRequest) {
         instructions: `Generate EXACTLY ${count} days covering Day ${startDay} through Day ${endDay} of this ${totalDays}-day roadmap for "${domain}". Ensure each day has ${topicRange.min}-${topicRange.max} topics whose estimated_minutes sum to ~${Math.round(dailyHours * 60)} minutes, with typed cross-day DAG edges.`,
       });
 
+      const budgetLeft = PLAN_BUDGET_MS - (Date.now() - planStarted);
+      if (budgetLeft < 8000) throw new Error("Planning ran out of time before the last days");
+
       const { value, usage } = await generateJson(
         { system: SYSTEM, user: userPrompt },
         PLAN_SCHEMA,
         (raw) => validatePlanChunk(raw, startDay, endDay, dailyHours, knownKeys),
         {
-          deadlineMs: count > 8 ? 35000 : 25000,
+          deadlineMs: Math.min(count > 8 ? 35000 : 25000, budgetLeft),
           temperature: 0.35,
           maxOutputTokens: count > 7 || topicRange.max >= 4 ? 8192 : 4096,
+          task: "roadmap_plan",
+          userId: auth.user.id,
         }
       );
 

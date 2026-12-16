@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/client";
 import { synthesizeResearchedLesson } from "@/lib/knowledge-engine";
+import { isOutdatedLesson } from "@/lib/lesson-quality";
 import { NO_USAGE, addUsage, parseUsage, totalTokens, type TokenUsage } from "@/lib/usage";
 import {
   sanitizeConceptGraph,
@@ -1093,39 +1094,30 @@ export async function saveRoadmapToSupabase(
       }
     }
   } else {
-    // Fallback: batch Agent 2 calls in parallel groups of 4
-    for (let i = 0; i < insertedDays.length; i += 4) {
-      const batch = insertedDays.slice(i, i + 4);
-      const batchResults = await Promise.all(
-        batch.map((day) =>
-          fetchDayTopicsWithAgent2(
-            domain,
-            dailyHours,
-            day.day_number,
-            day.title,
-            day.learning_objectives,
-            day.description,
-            skillLevel,
-            (usage) => {
-              planUsage = addUsage(planUsage, usage);
-            }
-          )
-        )
+    // Planner failed: build topics from the local templates. No AI calls here, since per-day
+    // calls (up to one per day) mostly fail for the same reason the planner did (rate limits).
+    for (const day of insertedDays) {
+      const dayTopics = getDomainTopicsForDay(
+        domain,
+        dailyHours,
+        day.day_number,
+        day.title,
+        day.learning_objectives,
+        day.description,
+        skillLevel
       );
-      batch.forEach((day, bIdx) => {
-        for (const t of batchResults[bIdx]) {
-          allTopicRecords.push({
-            day_id: day.id,
-            roadmap_id: roadmap.id,
-            topic_number: t.topic_number,
-            title: t.title,
-            description: t.description,
-            estimated_minutes: t.estimated_minutes,
-            status: day.day_number === 1 && t.topic_number === 1 ? "in_progress" : "not_started",
-            _topicKey: `d${day.day_number}-t${t.topic_number}`,
-          });
-        }
-      });
+      for (const t of dayTopics) {
+        allTopicRecords.push({
+          day_id: day.id,
+          roadmap_id: roadmap.id,
+          topic_number: t.topic_number,
+          title: t.title,
+          description: t.description,
+          estimated_minutes: t.estimated_minutes,
+          status: day.day_number === 1 && t.topic_number === 1 ? "in_progress" : "not_started",
+          _topicKey: `d${day.day_number}-t${t.topic_number}`,
+        });
+      }
     }
   }
 
@@ -1435,33 +1427,7 @@ export async function getOrSaveLessonFromSupabase(
 
     // If existing lesson has authentic researched content, return it
     if (existing && existing.content_markdown) {
-      const isOldGeneric =
-        !existing.content_markdown ||
-        existing.content_markdown.length < 250 ||
-        (options.estimatedMinutes && options.estimatedMinutes >= 45 && existing.content_markdown.length < 800) ||
-        existing.content_markdown.includes("Pre-Flight Input Audit") ||
-        existing.content_markdown.includes("Superficial Pattern Transfer") ||
-        existing.content_markdown.includes("In this institutional module on") ||
-        existing.content_markdown.includes("Foundational Invariants: Rather than treating") ||
-        existing.content_markdown.includes("Deterministic Operational Flows: Eliminate ambiguous") ||
-        existing.content_markdown.includes("Isolating Failure Boundaries: Complex errors emerge") ||
-        existing.content_markdown.includes("Pre-Execution Audit: Enumerate all initial assumptions") ||
-        existing.content_markdown.includes("Canonical Execution Pathway: Apply the verified") ||
-        existing.content_markdown.includes("Adversarial Stress-Testing: Probe edge cases") ||
-        existing.content_markdown.includes("Superficial Pattern Matching: Applying solutions") ||
-        existing.content_markdown.includes("Absence of Diagnostic Feedback: Failing to establish") ||
-        existing.content_markdown.includes("Invariant Inversion: If the primary governing invariant") ||
-        existing.citations?.some((c: any) =>
-          c.title?.includes("Seminal Foundations & Standard Specification") ||
-          c.title?.includes("Advanced Technical Monograph & Field Manual")
-        ) ||
-        existing.recommended_courses?.some((rc: any) =>
-          rc.title?.includes("Advanced Curriculum & Lecture Series") ||
-          rc.title?.includes("Professional Specialization: Applied")
-        ) ||
-        (existing.content_markdown.includes("In this masterclass module on **") &&
-          !existing.content_markdown.includes("Implementation Checklist") &&
-          !existing.content_markdown.includes("State Machine Replication"));
+      const isOldGeneric = isOutdatedLesson(existing, options.estimatedMinutes);
 
       // If existing content is genuine/up-to-date, use it directly
       if (!isOldGeneric) {
@@ -1472,7 +1438,8 @@ export async function getOrSaveLessonFromSupabase(
 
     // 3. Attempt live research & teaching via Next.js /api/teach endpoint
     let liveLesson: SupabaseLesson | null = null;
-    let lessonUsage = NO_USAGE;
+    let lessonSavedByServer = false;
+    let generationInProgress = false;
     try {
       if (typeof window !== "undefined") {
         const res = await fetch("/api/teach", {
@@ -1522,14 +1489,21 @@ export async function getOrSaveLessonFromSupabase(
             errData.limit ?? 250000
           );
         }
+        if (res.status === 409) {
+          // Another tab or request is generating this lesson; do not save a stand-in over it
+          generationInProgress = true;
+        }
         if (res.ok) {
           const data = await res.json();
+          lessonSavedByServer = data?.persisted === true;
           if (
             data &&
             data.content_markdown &&
             !data.content_markdown.includes("In this institutional module on")
           ) {
-            lessonUsage = parseUsage(data.usage);
+            if (totalTokens(parseUsage(data.usage)) > 0) {
+              window.dispatchEvent(new CustomEvent("roadmap-tokens-updated"));
+            }
             liveLesson = {
               topic_id: topicId,
               content_markdown: data.content_markdown,
@@ -1547,14 +1521,12 @@ export async function getOrSaveLessonFromSupabase(
 
     const lessonToPersist: SupabaseLesson = liveLesson || fallbackLesson;
 
-    // The AI call was made whether or not the lesson can be saved
-    if (totalTokens(lessonUsage) > 0) {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) await consumeTokensInDb(user.id, lessonUsage, "Agent 3: Daily Teacher");
-      } catch {
-        // non-fatal
-      }
+    if (liveLesson && lessonSavedByServer) {
+      return liveLesson;
+    }
+    if (!liveLesson && generationInProgress) {
+      const { data: ready } = await supabase.from("topic_lessons").select("*").eq("topic_id", topicId).maybeSingle();
+      return ready && !isOutdatedLesson(ready, options.estimatedMinutes) ? (ready as SupabaseLesson) : fallbackLesson;
     }
 
     // 4. Upsert into topic_lessons in Supabase to permanently persist for all users

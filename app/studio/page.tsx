@@ -82,6 +82,9 @@ export default function StudioPage() {
       }
     }, 2500);
 
+    /** User whose data is on screen (undefined until the first load) */
+    let loadedUserId: string | null | undefined;
+
     async function loadStudioData() {
       try {
         setIsLoadingData(true);
@@ -100,6 +103,7 @@ export default function StudioPage() {
 
         const user = authData?.user ?? null;
         setCurrentUser(user);
+        loadedUserId = user?.id ?? null;
 
         if (user && !sessionName) {
           let resolvedName = getMetadataName(user);
@@ -147,6 +151,8 @@ export default function StudioPage() {
         setUserName("there");
         loadStudioData();
       } else if (event === "SIGNED_IN" || event === "USER_UPDATED") {
+        // SIGNED_IN also fires on page load and whenever the tab becomes visible again
+        if (event === "SIGNED_IN" && session?.user?.id === loadedUserId) return;
         loadStudioData();
       }
     });

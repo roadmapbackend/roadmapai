@@ -158,18 +158,8 @@ export function Navbar({
     }
 
     let isMounted = true;
-    async function checkAuth() {
-      try {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-        if (isMounted) setInternalUser(user);
-      } catch {
-        // non-fatal
-      }
-    }
-    checkAuth();
-
+    // Display only: INITIAL_SESSION delivers the saved session right away, without a network call.
+    // Pages and API routes verify the user themselves.
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {

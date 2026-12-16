@@ -40,11 +40,13 @@ export async function updateSession(request: NextRequest) {
 
   try {
     // IMPORTANT: Avoid writing any logic between createServerClient and
-    // supabase.auth.getUser(). A simple mistake could make it very hard to debug
+    // supabase.auth.getClaims(). A simple mistake could make it very hard to debug
     // issues with users being randomly logged out.
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    // getClaims() refreshes an expired session like getUser(), then verifies the JWT locally for
+    // asymmetric (ES256) signing keys. For HS256 tokens it falls back to getUser() over the network.
+    // Only used to redirect; pages and API routes still verify the user with getUser().
+    const { data: claimsData } = await supabase.auth.getClaims();
+    const user = claimsData?.claims?.sub ? { id: claimsData.claims.sub } : null;
 
     // Protect private routes if user is not authenticated
     const isAuthRoute =

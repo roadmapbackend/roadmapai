@@ -45,6 +45,9 @@ export default function LandingPage() {
       }
     }, 2500);
 
+    /** User whose roadmaps are on screen (undefined until the first load) */
+    let loadedUserId: string | null | undefined;
+
     async function loadData(targetUser?: any) {
       setIsLoadingRoadmaps(true);
       try {
@@ -55,6 +58,7 @@ export default function LandingPage() {
         }
         if (!isMounted) return;
         setCurrentUser(user);
+        loadedUserId = user?.id ?? null;
 
         const loaded = await getUserRoadmaps(user ? user.id : "guest");
         if (!isMounted) return;
@@ -86,6 +90,8 @@ export default function LandingPage() {
           setIsLoadingRoadmaps(false);
         }
       } else if (event === "SIGNED_IN" || event === "USER_UPDATED") {
+        // SIGNED_IN also fires on page load and whenever the tab becomes visible again
+        if (event === "SIGNED_IN" && session?.user?.id === loadedUserId) return;
         loadData(session?.user);
       }
     });

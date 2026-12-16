@@ -3,6 +3,10 @@ import { generateJson } from "@/lib/gemini";
 import { requireAuthAndQuota, recordServerTokenUsage } from "@/lib/server-auth";
 import { assertSafeUserContent, ContentPolicyError } from "@/lib/security/safety";
 import { synthesizeResearchedLesson } from "@/lib/knowledge-engine";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { createClient } from "@/lib/supabase/server";
+import { isOutdatedLesson } from "@/lib/lesson-quality";
+import { NO_USAGE } from "@/lib/usage";
 import {
   serializeStructuredLesson,
   type LessonConceptGraph,
@@ -425,6 +429,25 @@ You do NOT write bloated essays or walls of text. Every lesson is structured aro
 7. DISCIPLINE AUTHENTICITY: Always teach the actual discipline (e.g. if gaming/sports/music/culinary, teach gameplay/biomechanics/technique/drills, never software engineering unless the subject is software).
 8. CITATIONS: Cite real, well-known books, papers, official docs, or search queries (never invent fake deep URLs).`;
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A lock outlives the 60s request limit only briefly, so a crashed request cannot block a topic for long */
+const LESSON_LOCK_TTL_S = 70;
+/** How long a second request for the same topic waits for the first one's lesson */
+const LESSON_WAIT_MS = 40000;
+const LESSON_POLL_MS = 2000;
+
+type ServerSupabase = Awaited<ReturnType<typeof createClient>>;
+
+/** The saved lesson for a topic the user owns (RLS), if it is current */
+async function readSavedLesson(supabase: ServerSupabase, topicId: string, estimatedMinutes: number) {
+  const { data } = await supabase
+    .from("topic_lessons")
+    .select("topic_id, content_markdown, practical_examples, citations, recommended_courses")
+    .eq("topic_id", topicId)
+    .maybeSingle();
+  return data && !isOutdatedLesson(data, estimatedMinutes) ? data : null;
+}
+
 export async function POST(req: NextRequest) {
   let body: Record<string, unknown>;
   try {
@@ -458,6 +481,10 @@ export async function POST(req: NextRequest) {
     roadmapId,
   });
   if (!auth.ok) return auth.response;
+
+  // Set while this request holds the topic's generation lock
+  let lockedTopicId: string | null = null;
+  const admin = createAdminClient();
 
   try {
     const {
@@ -493,6 +520,40 @@ export async function POST(req: NextRequest) {
     const hours = Number(dailyHours) || 2.0;
     const level = String(skillLevel || "intermediate").toLowerCase();
     const minutes = Number(estimatedMinutes) || Math.round((hours * 60) / 3);
+
+    // A topic of the user's own roadmap: reuse its saved lesson, and let only one request generate it
+    const savedTopicId = topicId && UUID_RE.test(topicId) && auth.roadmapId ? topicId : null;
+    if (savedTopicId) {
+      const saved = await readSavedLesson(auth.supabase, savedTopicId, minutes);
+      if (saved) {
+        return NextResponse.json({ ...saved, usage: NO_USAGE, cached: true, persisted: true });
+      }
+      if (admin) {
+        const { data: claimed, error: claimError } = await admin.rpc("claim_lesson_generation", {
+          p_topic_id: savedTopicId,
+          p_ttl_seconds: LESSON_LOCK_TTL_S,
+        });
+        if (claimError) {
+          console.warn("[/api/teach] lesson lock notice (generating without it):", claimError.message);
+        } else if (claimed === true) {
+          lockedTopicId = savedTopicId;
+        } else {
+          // Another request is generating this lesson: wait for it instead of calling the AI again
+          const waitUntil = Date.now() + LESSON_WAIT_MS;
+          while (Date.now() < waitUntil) {
+            await new Promise((r) => setTimeout(r, LESSON_POLL_MS));
+            const ready = await readSavedLesson(auth.supabase, savedTopicId, minutes);
+            if (ready) {
+              return NextResponse.json({ ...ready, usage: NO_USAGE, cached: true, persisted: true });
+            }
+          }
+          return NextResponse.json(
+            { error: "This lesson is still being prepared. Please open it again in a moment.", code: "LESSON_IN_PROGRESS" },
+            { status: 409 }
+          );
+        }
+      }
+    }
 
     const depthTier =
       minutes >= 90 || hours >= 5.0
@@ -556,19 +617,36 @@ export async function POST(req: NextRequest) {
         { system: SYSTEM, user: userPrompt },
         TEACH_SCHEMA,
         validateTeachPayload,
-        { deadlineMs: 48000, temperature: 0.25, maxOutputTokens: depthTier.maxOutputTokens }
+        {
+          deadlineMs: 48000,
+          temperature: 0.25,
+          maxOutputTokens: depthTier.maxOutputTokens,
+          task: "teach",
+          userId: auth.user.id,
+        }
       );
 
       const content_markdown = serializeStructuredLesson(value.structured, cleanTitle);
       await recordServerTokenUsage(auth.supabase, auth.user.id, usage, "Agent 3: Daily Teacher", auth.roadmapId);
-      return NextResponse.json({
+      const lesson = {
         topic_id: topicId,
         content_markdown,
         practical_examples: value.practical_examples,
         citations: value.citations,
         recommended_courses: value.recommended_courses,
-        usage,
-      });
+      };
+
+      // Saved here (under the user's RLS) so a waiting request, or the next visit, reuses it
+      let persisted = false;
+      if (savedTopicId) {
+        const { error: saveError } = await auth.supabase
+          .from("topic_lessons")
+          .upsert(lesson, { onConflict: "topic_id" });
+        if (saveError) console.warn("[/api/teach] lesson save notice:", saveError.message);
+        persisted = !saveError;
+      }
+
+      return NextResponse.json({ ...lesson, usage, persisted });
     } catch (err) {
       if (err instanceof ContentPolicyError) {
         return NextResponse.json({ error: err.message, code: err.code }, { status: 400 });
@@ -590,5 +668,10 @@ export async function POST(req: NextRequest) {
     console.error("[/api/teach] Internal error:", err);
     const msg = err instanceof Error ? err.message : "Failed to synthesize lesson";
     return NextResponse.json({ error: msg }, { status: 500 });
+  } finally {
+    if (lockedTopicId && admin) {
+      const { error } = await admin.rpc("release_lesson_generation", { p_topic_id: lockedTopicId });
+      if (error) console.warn("[/api/teach] lock release notice:", error.message);
+    }
   }
 }

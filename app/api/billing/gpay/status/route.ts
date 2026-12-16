@@ -3,6 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { reconcileOrderWithRazorpay } from "@/lib/billing/razorpay";
 
+const RECONCILE_MIN_INTERVAL_S = 10;
+
 export async function GET(req: NextRequest) {
   const supabase = await createClient();
   const {
@@ -35,7 +37,16 @@ export async function GET(req: NextRequest) {
   }
 
   let status = order.status as string;
+  // Ask Razorpay at most once every 10s per order, however often the page checks
+  let mayReconcile = true;
   if (status === "created") {
+    const { data: claimed, error: claimError } = await admin.rpc("claim_order_reconcile", {
+      p_order_id: order.id,
+      p_min_seconds: RECONCILE_MIN_INTERVAL_S,
+    });
+    if (!claimError) mayReconcile = claimed === true;
+  }
+  if (status === "created" && mayReconcile) {
     status = await reconcileOrderWithRazorpay({
       id: String(order.id),
       razorpay_order_id: String(order.razorpay_order_id),

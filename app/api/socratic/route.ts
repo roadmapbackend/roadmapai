@@ -388,7 +388,7 @@ export async function POST(req: NextRequest) {
       { system: SYSTEM, user: userPrompt },
       buildSchema(judging),
       (value) => validateTurn(value, judging),
-      { deadlineMs: 32000, temperature: 0.5, maxOutputTokens: 4096 }
+      { deadlineMs: 32000, temperature: 0.5, maxOutputTokens: 4096, task: "socratic", userId: auth.user.id }
     ));
   } catch (err) {
     if (err instanceof ContentPolicyError) {
