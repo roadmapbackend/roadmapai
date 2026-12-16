@@ -106,9 +106,16 @@ export interface LessonConceptGraph {
   };
 }
 
+/** Long-form reading written as continuous prose, calibrated to the learner's level */
+export interface LessonDeepDive {
+  sections: Array<{ heading: string; body: string }>;
+}
+
 /** Structured cognitive-science lesson delivered by Agent 3 */
 export interface StructuredLesson {
   version: 2;
+  /** Prose deep dive shown after the cards (absent in lessons generated before it existed) */
+  deepDive?: LessonDeepDive;
   /** Module 1: Graph anchor & advance organizer */
   advanceOrganizer: {
     coreQuestion: string;
@@ -376,6 +383,7 @@ export function serializeStructuredLesson(lesson: StructuredLesson, title: strin
     "",
     `## 3. Worked Example: ${lesson.workedExample.title}`,
     lesson.workedExample.scenario,
+    ...(lesson.deepDive?.sections ?? []).flatMap((section) => ["", `## ${section.heading}`, section.body]),
   ].join("\n");
 
   return `${STRUCTURED_PREFIX}${json}${STRUCTURED_SUFFIX}\n\n${fallbackMd}`;

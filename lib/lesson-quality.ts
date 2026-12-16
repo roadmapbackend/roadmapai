@@ -33,6 +33,10 @@ export function isOutdatedLesson(lesson: StoredLesson, estimatedMinutes?: number
       rc.title?.includes("Advanced Curriculum & Lecture Series") ||
       rc.title?.includes("Professional Specialization: Applied")
     ) ||
+    // Stand-in built locally when the AI was unavailable (lib/knowledge-engine.ts): its concept map
+    // always has this title suffix and first node
+    (lesson.content_markdown.includes("— Causal Mechanism Map") &&
+      lesson.content_markdown.includes("Initial State & Preconditions")) ||
     (lesson.content_markdown.includes("In this masterclass module on **") &&
       !lesson.content_markdown.includes("Implementation Checklist") &&
       !lesson.content_markdown.includes("State Machine Replication"))

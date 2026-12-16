@@ -1498,6 +1498,7 @@ export async function getOrSaveLessonFromSupabase(
           lessonSavedByServer = data?.persisted === true;
           if (
             data &&
+            data.stand_in !== true &&
             data.content_markdown &&
             !data.content_markdown.includes("In this institutional module on")
           ) {
@@ -1519,8 +1520,6 @@ export async function getOrSaveLessonFromSupabase(
       console.debug("/api/teach client notice (using synthesized knowledge engine):", apiErr);
     }
 
-    const lessonToPersist: SupabaseLesson = liveLesson || fallbackLesson;
-
     if (liveLesson && lessonSavedByServer) {
       return liveLesson;
     }
@@ -1528,6 +1527,11 @@ export async function getOrSaveLessonFromSupabase(
       const { data: ready } = await supabase.from("topic_lessons").select("*").eq("topic_id", topicId).maybeSingle();
       return ready && !isOutdatedLesson(ready, options.estimatedMinutes) ? (ready as SupabaseLesson) : fallbackLesson;
     }
+    if (!liveLesson) {
+      // Show the locally built stand-in, but never save it: the next visit should try the AI again
+      return fallbackLesson;
+    }
+    const lessonToPersist: SupabaseLesson = liveLesson;
 
     // 4. Upsert into topic_lessons in Supabase to permanently persist for all users
     const { data: inserted, error } = await supabase

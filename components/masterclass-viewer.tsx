@@ -823,10 +823,38 @@ function StructuredLessonView({
         </section>
       )}
 
-      {/* 06 · Inline Retrieval Check (Dunlosky et al. 2013) */}
+      {/* 06 · Deep dive: long-form reading, plain prose rather than cards */}
+      {lesson.deepDive && lesson.deepDive.sections.length > 0 && (
+        <section className="pt-6 border-t border-border space-y-5">
+          <div className="flex items-baseline gap-3">
+            <span className="font-serif text-3xl leading-none text-saffron">06</span>
+            <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+              ( Go deeper )
+            </span>
+          </div>
+          <article className="max-w-[68ch] space-y-7">
+            {lesson.deepDive.sections.map((section, sIdx) => (
+              <div key={sIdx} className="space-y-3">
+                <h3 className="text-base sm:text-lg font-bold tracking-tight text-foreground">{section.heading}</h3>
+                {section.body
+                  .split(/\n\s*\n/)
+                  .map((para) => para.replace(/\s*\n\s*/g, " ").trim())
+                  .filter(Boolean)
+                  .map((para, pIdx) => (
+                    <p key={pIdx} className="text-sm sm:text-[15px] leading-7 text-foreground/90">
+                      <TextWithMath text={para} />
+                    </p>
+                  ))}
+              </div>
+            ))}
+          </article>
+        </section>
+      )}
+
+      {/* 07 · Inline Retrieval Check (Dunlosky et al. 2013) */}
       <section className="pt-6 border-t border-border space-y-4">
         <div className="flex items-baseline gap-3">
-          <span className="font-serif text-3xl leading-none text-saffron">06</span>
+          <span className="font-serif text-3xl leading-none text-saffron">07</span>
           <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
             ( Quick check before moving on )
           </span>

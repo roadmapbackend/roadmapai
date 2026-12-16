@@ -1,5 +1,4 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type { NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hmacSignal } from "@/lib/security/signals";
 import { ROADMAP_TIERS, type PaidRoadmapTier } from "@/lib/billing/tiers";
@@ -14,21 +13,8 @@ export function isRazorpayWebhookConfigured(): boolean {
   return Boolean(process.env.RAZORPAY_WEBHOOK_SECRET);
 }
 
-export function checkSameOrigin(req: NextRequest): { ok: true } | { ok: false; error: string } {
-  const origin = req.headers.get("origin");
-  const host = req.headers.get("host");
-  if (!origin || !host) return { ok: true };
-  try {
-    const requestOrigin = new URL(origin);
-    const publicOrigin = process.env.DAARI_PUBLIC_ORIGIN;
-    if (requestOrigin.host !== host && origin !== publicOrigin) {
-      return { ok: false, error: "Cross-origin request rejected." };
-    }
-    return { ok: true };
-  } catch {
-    return { ok: false, error: "Invalid request origin." };
-  }
-}
+/** Kept here for the existing imports; the check lives in lib/security/origin.ts */
+export { checkSameOrigin } from "@/lib/security/origin";
 
 interface RazorpayErrorShape {
   error?: { description?: string; reason?: string };

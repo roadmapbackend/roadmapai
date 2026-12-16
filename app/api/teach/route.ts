@@ -180,6 +180,23 @@ const TEACH_SCHEMA = {
         required: ["title", "url", "source_type", "snippet"],
       },
     },
+    deep_dive: {
+      type: "OBJECT",
+      properties: {
+        sections: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              heading: { type: "STRING" },
+              body: { type: "STRING" },
+            },
+            required: ["heading", "body"],
+          },
+        },
+      },
+      required: ["sections"],
+    },
     recommended_courses: {
       type: "ARRAY",
       items: {
@@ -205,6 +222,7 @@ const TEACH_SCHEMA = {
     "practical_examples",
     "citations",
     "recommended_courses",
+    "deep_dive",
   ],
 };
 
@@ -302,8 +320,22 @@ function validateTeachPayload(raw: unknown): TeachPayload | null {
     };
   }
 
+  // Optional: a lesson without it is still usable, so a missing deep dive never costs another AI call
+  const deepDiveSections = (
+    Array.isArray((v.deep_dive as Record<string, unknown> | undefined)?.sections)
+      ? ((v.deep_dive as Record<string, unknown>).sections as unknown[])
+      : []
+  )
+    .slice(0, 7)
+    .map((rs) => {
+      const sec = (rs ?? {}) as Record<string, unknown>;
+      return { heading: str(sec.heading, 120), body: str(sec.body, 7000) };
+    })
+    .filter((sec) => sec.heading && sec.body.length >= 200);
+
   const structured: StructuredLesson = {
     version: 2,
+    ...(deepDiveSections.length > 0 ? { deepDive: { sections: deepDiveSections } } : {}),
     advanceOrganizer: {
       coreQuestion: str(ao.core_question, 280),
       buildsOn: str(ao.builds_on, 240) || "Foundational domain intuition",
@@ -412,7 +444,7 @@ function validateTeachPayload(raw: unknown): TeachPayload | null {
 }
 
 const SYSTEM = `You are Agent 3: Cognitive Learning Architect for Daari.
-You do NOT write bloated essays or walls of text. Every lesson is structured around empirical learning science:
+The structured modules (1-6) stay crisp and scannable; real depth goes into the DEEP DIVE (9). Every lesson is grounded in empirical learning science:
 
 1. ADVANCE ORGANIZER: Frame the single governing question and explicitly connect to upstream prerequisites and downstream unlocks.
 2. REFUTATION TEXT (Tippett 2010; Sinatra et al. 2011): Name the single most common misconception learners hold here, explain concretely why it breaks, and state the accurate invariant.
@@ -427,7 +459,28 @@ You do NOT write bloated essays or walls of text. Every lesson is structured aro
    - For ADVANCED learners, skip basic definitions and focus on subtle edge cases, failure diagnostics, and trade-offs.
 6. INLINE RETRIEVAL CHECK (Dunlosky et al. 2013): Ask 1 diagnostic multiple-choice question testing causal transfer (not vocabulary recall).
 7. DISCIPLINE AUTHENTICITY: Always teach the actual discipline (e.g. if gaming/sports/music/culinary, teach gameplay/biomechanics/technique/drills, never software engineering unless the subject is software).
-8. CITATIONS: Cite real, well-known books, papers, official docs, or search queries (never invent fake deep URLs).`;
+8. CITATIONS: Cite real, well-known books, papers, official docs, or search queries (never invent fake deep URLs).
+9. DEEP DIVE (deep_dive.sections): the substantive reading of the lesson, going well beyond the cards.
+   - Continuous prose in full paragraphs, like a good textbook chapter or a patient tutor. NO bullet points, NO numbered lists, NO tables, no headings inside a body. Separate paragraphs with a blank line. Use **bold** sparingly for key terms and $...$ for math.
+   - Each section has a short heading and teaches something the cards only touch: the underlying mechanism and why it works, the reasoning an expert follows, a fuller example narrated end to end, how this connects to neighbouring ideas, and the trade-offs or limits.
+   - Do not repeat the cards' wording; extend them. Be concrete and specific to the actual subject, never generic study advice.
+   - Follow deep_dive_guidance for the learner's level and length, and build on learner_background when it is given.`;
+
+/** How the deep dive is pitched for each level the learner picked */
+const DEEP_DIVE_LEVEL_GUIDANCE = {
+  beginner:
+    "Beginner: assume no background. Define every term the first time it appears, start from an everyday analogy, and walk through the reasoning slowly, one idea at a time. Explain why each idea matters before how it works, and finish with what to practise first.",
+  intermediate:
+    "Intermediate: assume the basic vocabulary. Explain why things work (the mechanism underneath the rules), how the parts interact, the trade-offs and when to choose which approach, and narrate one realistic scenario from start to finish including what complicates it in practice.",
+  advanced:
+    "Advanced: skip anything introductory. Go to first principles and internals, edge cases and failure analysis, competing approaches and where experts disagree, the limits of the standard model, and the heuristics practitioners actually use. Use precise terminology.",
+} as const;
+
+function deepDiveLevel(level: string): keyof typeof DEEP_DIVE_LEVEL_GUIDANCE {
+  if (/begin|novice|new/.test(level)) return "beginner";
+  if (/advanc|expert/.test(level)) return "advanced";
+  return "intermediate";
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A lock outlives the 60s request limit only briefly, so a crashed request cannot block a topic for long */
@@ -555,6 +608,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // The learner's level and "what do you already know" answer, as saved on their roadmap
+    let learnerLevel = level;
+    let learnerBackground = "";
+    if (auth.roadmapId) {
+      const { data: rm } = await auth.supabase
+        .from("roadmaps")
+        .select("skill_level, metadata")
+        .eq("id", auth.roadmapId)
+        .maybeSingle();
+      if (typeof rm?.skill_level === "string" && rm.skill_level.trim()) learnerLevel = rm.skill_level.trim().toLowerCase();
+      const prior = (rm?.metadata as Record<string, unknown> | null | undefined)?.prior_knowledge;
+      if (typeof prior === "string") learnerBackground = prior.trim().slice(0, 600);
+    }
+
     const depthTier =
       minutes >= 90 || hours >= 5.0
         ? {
@@ -565,7 +632,8 @@ export async function POST(req: NextRequest) {
             exampleTarget: "6-8 detailed worked_example walkthrough_steps + challenging completion_prompt",
             pitfallsTarget: "4 realistic high-pressure pitfalls",
             drillsTarget: "3 complete multi-part practical_examples / code implementations / progressive drills",
-            maxOutputTokens: 12288,
+            deepDiveTarget: "6 sections, 1800-2300 words in total",
+            maxOutputTokens: 15360,
           }
         : minutes >= 55 || hours >= 3.0
         ? {
@@ -576,7 +644,8 @@ export async function POST(req: NextRequest) {
             exampleTarget: "5 detailed worked_example walkthrough_steps",
             pitfallsTarget: "3 distinct pitfalls",
             drillsTarget: "2-3 comprehensive practical_examples / drills",
-            maxOutputTokens: 10240,
+            deepDiveTarget: "5 sections, 1300-1700 words in total",
+            maxOutputTokens: 12288,
           }
         : minutes >= 26 || hours > 1.0
         ? {
@@ -586,7 +655,8 @@ export async function POST(req: NextRequest) {
             exampleTarget: "3-4 walkthrough_steps",
             pitfallsTarget: "2 distinct pitfalls",
             drillsTarget: "2 practical_examples / drills",
-            maxOutputTokens: 8192,
+            deepDiveTarget: "4 sections, 900-1200 words in total",
+            maxOutputTokens: 10240,
           }
         : {
             track: "FOCUSED_SPRINT",
@@ -595,14 +665,17 @@ export async function POST(req: NextRequest) {
             exampleTarget: "3 concise walkthrough_steps",
             pitfallsTarget: "1-2 high-impact pitfalls",
             drillsTarget: "1 focused practical_example / drill",
-            maxOutputTokens: 6144,
+            deepDiveTarget: "3 sections, 600-800 words in total",
+            maxOutputTokens: 8192,
           };
 
     const userPrompt = JSON.stringify({
       domain: cleanDomain,
       topic_title: cleanTitle,
       topic_description: str(topicDesc, 600),
-      skill_level: level,
+      skill_level: learnerLevel,
+      ...(learnerBackground ? { learner_background: learnerBackground } : {}),
+      deep_dive_guidance: `${DEEP_DIVE_LEVEL_GUIDANCE[deepDiveLevel(learnerLevel)]} Length: ${depthTier.deepDiveTarget}.`,
       study_minutes_budget: minutes,
       daily_hours_commitment: hours,
       depth_calibration: depthTier,
@@ -618,7 +691,7 @@ export async function POST(req: NextRequest) {
         TEACH_SCHEMA,
         validateTeachPayload,
         {
-          deadlineMs: 48000,
+          deadlineMs: 54000,
           temperature: 0.25,
           maxOutputTokens: depthTier.maxOutputTokens,
           task: "teach",
@@ -663,7 +736,8 @@ export async function POST(req: NextRequest) {
       prereqTitles: Array.isArray(prereqTitles) ? prereqTitles : undefined,
       nextTitles: Array.isArray(nextTitles) ? nextTitles : undefined,
     });
-    return NextResponse.json(researched);
+    // Not AI-written: marked so the browser shows it without saving it
+    return NextResponse.json({ ...researched, stand_in: true });
   } catch (err: unknown) {
     console.error("[/api/teach] Internal error:", err);
     const msg = err instanceof Error ? err.message : "Failed to synthesize lesson";

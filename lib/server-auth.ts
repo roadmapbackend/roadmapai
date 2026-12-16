@@ -3,6 +3,7 @@ import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkAndRecordVelocity } from "@/lib/security/rate-limit";
+import { checkSameOrigin } from "@/lib/security/origin";
 import { extractClientIp, hmacSignal } from "@/lib/security/signals";
 import { FREE_ROADMAP_MAX_DAYS, FREE_ROADMAP_TOKEN_BUDGET, ROADMAP_TIERS, type RoadmapTier } from "@/lib/billing/tiers";
 import { totalTokens, type TokenUsage } from "@/lib/usage";
@@ -210,22 +211,10 @@ export async function requireAuthAndQuota(
   }
 ): Promise<AuthQuotaResult> {
   if (options?.req) {
-    const origin = options.req.headers.get("origin");
-    const host = options.req.headers.get("host");
-    if (origin && host) {
-      try {
-        if (new URL(origin).host !== host) {
-          return {
-            ok: false,
-            response: NextResponse.json({ error: "Cross-origin request rejected." }, { status: 403 }),
-          };
-        }
-      } catch {
-        return {
-          ok: false,
-          response: NextResponse.json({ error: "Invalid request origin." }, { status: 403 }),
-        };
-      }
+    // Same check as payments and roadmap creation, so requests through the Cloudflare Worker pass
+    const originCheck = checkSameOrigin(options.req);
+    if (!originCheck.ok) {
+      return { ok: false, response: NextResponse.json({ error: originCheck.error }, { status: 403 }) };
     }
   }
 
