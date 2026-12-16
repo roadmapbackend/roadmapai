@@ -42,6 +42,7 @@ interface PlannedEdge {
 }
 
 interface PlanResponse {
+  goal_interpretation: string;
   days: PlannedDay[];
   edges: PlannedEdge[];
   spaced_checkpoints: number[];
@@ -53,6 +54,7 @@ const VALID_RELATIONS: ConceptRelation[] = ["prerequisite_for", "builds_on", "co
 const PLAN_SCHEMA = {
   type: "OBJECT",
   properties: {
+    goal_interpretation: { type: "STRING" },
     days: {
       type: "ARRAY",
       items: {
@@ -108,7 +110,7 @@ const PLAN_SCHEMA = {
       items: { type: "INTEGER" },
     },
   },
-  required: ["days", "edges", "spaced_checkpoints"],
+  required: ["goal_interpretation", "days", "edges", "spaced_checkpoints"],
 };
 
 const cleanStr = (v: unknown, max = 300) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -206,11 +208,16 @@ function validatePlanChunk(
     ? v.spaced_checkpoints.map((n) => Math.round(Number(n))).filter((n) => n >= startDay && n <= endDay)
     : [];
 
-  return { days, edges, spaced_checkpoints: checkpoints };
+  return { goal_interpretation: cleanStr(v.goal_interpretation, 240), days, edges, spaced_checkpoints: checkpoints };
 }
 
 const SYSTEM = `You are Agent 1+2 (Curriculum DAG Architect) for Daari.
 You design rigorous, non-linear learning roadmaps structured as a Directed Acyclic Graph (DAG) of concepts distributed cleanly across the full timeline, grounded in cognitive science:
+0. GOAL FIDELITY (overrides everything below):
+   - The roadmap teaches the learner's subject exactly as they stated it. Every day and every topic must directly serve that subject; never drift into neighbouring fields.
+   - If the subject is broad or ambiguous, choose its most common everyday meaning (for "data": working with and analysing data, not distributed infrastructure), using prior_knowledge_and_goals to disambiguate when present.
+   - skill_level changes DEPTH within the subject, never WHICH field is taught. "advanced" means harder questions, subtler techniques and expert judgment inside the same subject, not a switch to systems, infrastructure or research topics.
+   - State your reading in goal_interpretation: one plain sentence starting "Learning to", naming the subject and what the learner will be able to do. When goal_interpretation is supplied in the input, keep it word for word and stay consistent with it.
 1. FULL-TIMELINE PACING & ZERO REPETITION:
    - Distribute concepts evenly across ALL days 1..total_days without cramming or repeating earlier topics.
    - When planning a day window (start_day..end_day) of a longer roadmap, evolve the curriculum arc smoothly across phases (Foundations -> Core Mechanics -> Applied Workflows -> Edge Cases & Optimization -> Capstone Synthesis), continuing directly from prior_topics_summary.
@@ -277,6 +284,7 @@ export async function POST(req: NextRequest) {
   const allCheckpoints: number[] = [];
   const knownKeys = new Set<string>();
   let totalUsage: TokenUsage = NO_USAGE;
+  let goalInterpretation = "";
 
   try {
     for (let startDay = 1; startDay <= totalDays; startDay += chunkSize) {
@@ -301,6 +309,7 @@ export async function POST(req: NextRequest) {
           topicRange.min === topicRange.max ? topicRange.min : `${topicRange.min} to ${topicRange.max}`,
         skill_level: skillLevel,
         ...(priorKnowledge ? { prior_knowledge_and_goals: priorKnowledge } : {}),
+        ...(goalInterpretation ? { goal_interpretation: goalInterpretation } : {}),
         ...(priorSummary.length > 0 ? { prior_topics_summary: priorSummary } : {}),
         instructions: `Generate EXACTLY ${count} days covering Day ${startDay} through Day ${endDay} of this ${totalDays}-day roadmap for "${domain}". Ensure each day has ${topicRange.min}-${topicRange.max} topics whose estimated_minutes sum to ~${Math.round(dailyHours * 60)} minutes, with typed cross-day DAG edges.`,
       });
@@ -322,6 +331,7 @@ export async function POST(req: NextRequest) {
       );
 
       totalUsage = addUsage(totalUsage, usage);
+      if (!goalInterpretation) goalInterpretation = value.goal_interpretation;
       value.days.forEach((d) => {
         allDays.push(d);
         d.topics.forEach((t) => knownKeys.add(t.topic_key));
@@ -357,6 +367,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       days: allDays,
+      goalInterpretation,
       conceptGraph,
       usage: totalUsage,
       entitlement: auth.entitlement ?? null,

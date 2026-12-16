@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { ArrowRight, Loader2, ShieldCheck } from "@/components/ui/icons";
 import { showTelemetryToast } from "@/components/ui/telemetry-toast";
+import { getGoalClarification } from "@/lib/goal-clarify";
 
 export interface PathPreset {
   subject?: string;
@@ -48,7 +49,8 @@ export function CreateRoadmapDialog() {
   const user = useCurrentUser();
   const { transitionTo } = usePageTransition();
   const [open, setOpen] = useState(false);
-  const [step, setStep] = useState<"details" | "gpay">("details");
+  const [step, setStep] = useState<"details" | "clarify" | "gpay">("details");
+  const [customGoal, setCustomGoal] = useState("");
   const [subject, setSubject] = useState("");
   const [days, setDays] = useState(FREE_ROADMAP_MAX_DAYS);
   const [hours, setHours] = useState(2);
@@ -141,8 +143,8 @@ export function CreateRoadmapDialog() {
     return () => window.cancelAnimationFrame(raf);
   }, [open, userId, refreshBillingState]);
 
-  const buildRoadmap = async (paidOrderId: string | null = null) => {
-    const cleanSubject = subject.trim();
+  const buildRoadmap = async (paidOrderId: string | null = null, goal: string = subject) => {
+    const cleanSubject = goal.trim();
     if (!cleanSubject || !userId || isBuilding) return;
 
     setIsBuilding(true);
@@ -195,12 +197,14 @@ export function CreateRoadmapDialog() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!subject.trim() || !userId || isBuilding) return;
+  const clarification = getGoalClarification(subject);
+
+  /** Pays or builds once the goal is specific enough */
+  const proceed = async (goal: string) => {
+    if (!goal.trim() || !userId || isBuilding) return;
 
     if (unusedPaidOrder?.id && !billingExempt) {
-      await buildRoadmap(unusedPaidOrder.id);
+      await buildRoadmap(unusedPaidOrder.id, goal);
       return;
     }
 
@@ -209,7 +213,29 @@ export function CreateRoadmapDialog() {
       return;
     }
 
-    await buildRoadmap(null);
+    await buildRoadmap(null, goal);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subject.trim() || !userId || isBuilding) return;
+
+    // A goal like "data" is too broad to plan well: ask which field first
+    if (clarification) {
+      setCustomGoal("");
+      setStep("clarify");
+      return;
+    }
+
+    await proceed(subject);
+  };
+
+  const chooseGoal = (goal: string) => {
+    const clean = goal.trim();
+    if (!clean || getGoalClarification(clean)) return;
+    setSubject(clean);
+    setStep("details");
+    void proceed(clean);
   };
 
   return (
@@ -222,10 +248,14 @@ export function CreateRoadmapDialog() {
     >
       <DialogContent className="sm:max-w-md" role="dialog" aria-modal="true" aria-label="Start a path">
         <DialogHeader>
-          <DialogTitle>{step === "gpay" ? "Unlock roadmap with Google Pay" : "Start a path"}</DialogTitle>
+          <DialogTitle>
+            {step === "gpay" ? "Unlock roadmap with Google Pay" : step === "clarify" ? "Narrow it down" : "Start a path"}
+          </DialogTitle>
           <DialogDescription>
             {step === "gpay"
               ? "Pay once for this roadmap's token tier via Google Pay."
+              : step === "clarify"
+              ? clarification?.question ?? "Which part do you want to learn?"
               : "What do you want to learn, and how much time do you have?"}
           </DialogDescription>
         </DialogHeader>
@@ -241,6 +271,61 @@ export function CreateRoadmapDialog() {
                 void buildRoadmap(paid.internalOrderId);
               }}
             />
+          </div>
+        ) : step === "clarify" ? (
+          <div className="mt-5 space-y-4 text-sm">
+            {clarification && clarification.options.length > 0 && (
+              <div className="grid gap-2" role="list">
+                {clarification.options.map((o) => (
+                  <button
+                    key={o.label}
+                    type="button"
+                    role="listitem"
+                    disabled={isBuilding}
+                    onClick={() => chooseGoal(o.goal)}
+                    className="w-full cursor-pointer rounded-xl border border-border px-3.5 py-2.5 text-left transition-colors hover:border-orange-500/60 hover:bg-orange-500/[0.06] disabled:opacity-50"
+                  >
+                    <span className="block font-medium">{o.label}</span>
+                    {o.hint && <span className="block text-xs text-muted-foreground">{o.hint}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                chooseGoal(customGoal);
+              }}
+              className="space-y-2"
+            >
+              <span className="block font-medium">
+                {clarification && clarification.options.length > 0 ? "Something else? Say what exactly" : "Say what exactly"}
+              </span>
+              <div className="flex gap-2">
+                <Input
+                  value={customGoal}
+                  onChange={(e) => setCustomGoal(e.target.value)}
+                  placeholder={`e.g. ${subject.trim() || "data"} for marketing reports`}
+                  autoFocus={!clarification || clarification.options.length === 0}
+                />
+                <Button
+                  type="submit"
+                  variant="orange"
+                  disabled={isBuilding || !customGoal.trim() || !!getGoalClarification(customGoal)}
+                  className="gap-1.5 shrink-0"
+                >
+                  {isBuilding ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
+                </Button>
+              </div>
+              {customGoal.trim() && getGoalClarification(customGoal) && (
+                <p className="text-xs text-muted-foreground">A bit more specific, please.</p>
+              )}
+            </form>
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={() => setStep("details")}>
+                Back
+              </Button>
+            </DialogFooter>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-6 space-y-5 text-sm">
@@ -338,6 +423,11 @@ export function CreateRoadmapDialog() {
                   <>
                     <Loader2 className="size-4 animate-spin" />
                     Building
+                  </>
+                ) : clarification ? (
+                  <>
+                    Next
+                    <ArrowRight className="size-4" />
                   </>
                 ) : needsPayment ? (
                   <>

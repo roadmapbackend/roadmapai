@@ -680,6 +680,11 @@ function WorkspaceContent() {
             <p className="mt-1.5 text-sm text-muted-foreground">
               {currentRoadmap?.total_days || 7} days, {currentRoadmap?.daily_hours_commitment || 2} hours a day
             </p>
+            {typeof currentRoadmap?.metadata?.goal_interpretation === "string" && currentRoadmap.metadata.goal_interpretation && (
+              <p className="mt-1 text-sm text-muted-foreground">
+                <span className="text-foreground/80">We read your goal as:</span> {currentRoadmap.metadata.goal_interpretation}
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-4">

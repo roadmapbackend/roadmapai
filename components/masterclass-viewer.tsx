@@ -508,14 +508,14 @@ function FailureModeCard({
 
       {context && (
         <div className="text-xs leading-relaxed text-muted-foreground bg-muted/30 p-3.5 rounded-xl border border-border/50">
-          <strong className="text-foreground font-mono block mb-1 uppercase text-[10px]">Context & Symptoms:</strong>
+          <strong className="text-foreground font-mono block mb-1 uppercase text-[10px]">What you notice:</strong>
           <RenderRichText content={context} />
         </div>
       )}
 
       {rootCause && (
         <div className="text-xs leading-relaxed text-rose-950 dark:text-rose-200 bg-rose-500/10 p-3.5 rounded-xl border border-rose-500/20">
-          <strong className="text-rose-600 dark:text-rose-400 font-mono block mb-1 uppercase text-[10px]">Underlying Root Cause:</strong>
+          <strong className="text-rose-600 dark:text-rose-400 font-mono block mb-1 uppercase text-[10px]">Why it happens:</strong>
           <RenderRichText content={rootCause} />
         </div>
       )}
@@ -524,7 +524,7 @@ function FailureModeCard({
         <div className="text-xs leading-relaxed text-emerald-950 dark:text-emerald-200 bg-emerald-500/10 p-3.5 rounded-xl border border-emerald-500/20">
           <strong className="text-emerald-600 dark:text-emerald-400 font-mono block mb-1 uppercase text-[10px] flex items-center gap-1.5">
             <CheckCircle2 className="size-3 text-emerald-500" />
-            <span>Production Mitigation Protocol:</span>
+            <span>How to fix or avoid it:</span>
           </strong>
           <RenderRichText content={mitigation} />
         </div>
@@ -712,7 +712,7 @@ function StructuredLessonView({
         {/* Stage C: Formal / Symbolic Rule & Key Invariants */}
         <div className="rounded-xl border border-border bg-card p-5 space-y-3">
           <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground block">
-            Formal rule &amp; core invariants
+            The rule &amp; what always holds
           </span>
           <div className="text-sm text-muted-foreground leading-relaxed">
             <RenderRichText content={lesson.concretenessFading.formalRule} />

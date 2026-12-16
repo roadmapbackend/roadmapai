@@ -44,188 +44,193 @@ export interface SupabaseLesson {
 
 export function classifyDomain(domain: string): string {
   const ctx = domain.toLowerCase();
+  // Terms match at the start of a word ("analys" matches "analysis"); short ones only as whole words, so "ai" no longer matches "maintain"
+  const has = (term: string) => {
+    const t = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(term.length <= 3 ? `(^|[^a-z0-9])${t}($|[^a-z0-9])` : `(^|[^a-z0-9])${t}`).test(ctx);
+  };
   if (
-    ctx.includes("data") ||
-    ctx.includes("analys") ||
-    ctx.includes("science") ||
-    ctx.includes("ml") ||
-    ctx.includes("machine learning") ||
-    ctx.includes("ai") ||
-    ctx.includes("statistic") ||
-    ctx.includes("pandas") ||
-    ctx.includes("numpy") ||
-    ctx.includes("deep learning")
+    has("data") ||
+    has("analys") ||
+    has("science") ||
+    has("ml") ||
+    has("machine learning") ||
+    has("ai") ||
+    has("statistic") ||
+    has("pandas") ||
+    has("numpy") ||
+    has("deep learning")
   ) {
     return "data_science";
   }
   if (
-    ctx.includes("web") ||
-    ctx.includes("react") ||
-    ctx.includes("frontend") ||
-    ctx.includes("next") ||
-    ctx.includes("vue") ||
-    ctx.includes("javascript") ||
-    ctx.includes("typescript") ||
-    ctx.includes("fullstack") ||
-    ctx.includes("node") ||
-    ctx.includes("html") ||
-    ctx.includes("css") ||
-    ctx.includes("backend")
+    has("web") ||
+    has("react") ||
+    has("frontend") ||
+    has("next") ||
+    has("vue") ||
+    has("javascript") ||
+    has("typescript") ||
+    has("fullstack") ||
+    has("node") ||
+    has("html") ||
+    has("css") ||
+    has("backend")
   ) {
     return "web_development";
   }
   if (
-    ctx.includes("cloud") ||
-    ctx.includes("devops") ||
-    ctx.includes("docker") ||
-    ctx.includes("kubernetes") ||
-    ctx.includes("k8s") ||
-    ctx.includes("aws") ||
-    ctx.includes("azure") ||
-    ctx.includes("gcp") ||
-    ctx.includes("terraform") ||
-    ctx.includes("ci/cd") ||
-    ctx.includes("linux")
+    has("cloud") ||
+    has("devops") ||
+    has("docker") ||
+    has("kubernetes") ||
+    has("k8s") ||
+    has("aws") ||
+    has("azure") ||
+    has("gcp") ||
+    has("terraform") ||
+    has("ci/cd") ||
+    has("linux")
   ) {
     return "devops_cloud";
   }
   if (
-    ctx.includes("guitar") ||
-    ctx.includes("piano") ||
-    ctx.includes("music") ||
-    ctx.includes("violin") ||
-    ctx.includes("drums") ||
-    ctx.includes("harmony") ||
-    ctx.includes("audio") ||
-    ctx.includes("composition") ||
-    ctx.includes("singing") ||
-    ctx.includes("brass") ||
-    ctx.includes("flute")
+    has("guitar") ||
+    has("piano") ||
+    has("music") ||
+    has("violin") ||
+    has("drums") ||
+    has("harmony") ||
+    has("audio") ||
+    has("composition") ||
+    has("singing") ||
+    has("brass") ||
+    has("flute")
   ) {
     return "music_arts";
   }
   if (
-    ctx.includes("physics") ||
-    ctx.includes("quantum") ||
-    ctx.includes("chemistry") ||
-    ctx.includes("biology") ||
-    ctx.includes("genetics") ||
-    ctx.includes("neuroscience") ||
-    ctx.includes("astronomy") ||
-    ctx.includes("math") ||
-    ctx.includes("calculus") ||
-    ctx.includes("algebra")
+    has("physics") ||
+    has("quantum") ||
+    has("chemistry") ||
+    has("biology") ||
+    has("genetics") ||
+    has("neuroscience") ||
+    has("astronomy") ||
+    has("math") ||
+    has("calculus") ||
+    has("algebra")
   ) {
     return "science_math";
   }
   if (
-    ctx.includes("spanish") ||
-    ctx.includes("french") ||
-    ctx.includes("german") ||
-    ctx.includes("japanese") ||
-    ctx.includes("mandarin") ||
-    ctx.includes("italian") ||
-    ctx.includes("language") ||
-    ctx.includes("linguistics") ||
-    ctx.includes("grammar")
+    has("spanish") ||
+    has("french") ||
+    has("german") ||
+    has("japanese") ||
+    has("mandarin") ||
+    has("italian") ||
+    has("language") ||
+    has("linguistics") ||
+    has("grammar")
   ) {
     return "languages";
   }
   if (
-    ctx.includes("marketing") ||
-    ctx.includes("finance") ||
-    ctx.includes("accounting") ||
-    ctx.includes("business") ||
-    ctx.includes("product management") ||
-    ctx.includes("economics") ||
-    ctx.includes("startup") ||
-    ctx.includes("sales")
+    has("marketing") ||
+    has("finance") ||
+    has("accounting") ||
+    has("business") ||
+    has("product management") ||
+    has("economics") ||
+    has("startup") ||
+    has("sales")
   ) {
     return "business_finance";
   }
   if (
-    ctx.includes("design") ||
-    ctx.includes("ui/ux") ||
-    ctx.includes("graphic design") ||
-    ctx.includes("animation") ||
-    ctx.includes("photography") ||
-    ctx.includes("illustration") ||
-    ctx.includes("typography")
+    has("design") ||
+    has("ui/ux") ||
+    has("graphic design") ||
+    has("animation") ||
+    has("photography") ||
+    has("illustration") ||
+    has("typography")
   ) {
     return "design_arts";
   }
   if (
-    ctx.includes("bgmi") ||
-    ctx.includes("battlegrounds") ||
-    ctx.includes("pubg") ||
-    ctx.includes("valorant") ||
-    ctx.includes("csgo") ||
-    ctx.includes("cs:go") ||
-    ctx.includes("counter-strike") ||
-    ctx.includes("fortnite") ||
-    ctx.includes("apex") ||
-    ctx.includes("cod") ||
-    ctx.includes("call of duty") ||
-    ctx.includes("warzone") ||
-    ctx.includes("league of legends") ||
-    ctx.includes("lol") ||
-    ctx.includes("dota") ||
-    ctx.includes("overwatch") ||
-    ctx.includes("rocket league") ||
-    ctx.includes("rainbow six") ||
-    ctx.includes("r6") ||
-    ctx.includes("free fire") ||
-    ctx.includes("gaming") ||
-    ctx.includes("esports") ||
-    ctx.includes("gameplay") ||
-    ctx.includes("battle royale") ||
-    ctx.includes("fps") ||
-    ctx.includes("moba") ||
-    ctx.includes("chess") ||
-    ctx.includes("speedrun")
+    has("bgmi") ||
+    has("battlegrounds") ||
+    has("pubg") ||
+    has("valorant") ||
+    has("csgo") ||
+    has("cs:go") ||
+    has("counter-strike") ||
+    has("fortnite") ||
+    has("apex") ||
+    has("cod") ||
+    has("call of duty") ||
+    has("warzone") ||
+    has("league of legends") ||
+    has("lol") ||
+    has("dota") ||
+    has("overwatch") ||
+    has("rocket league") ||
+    has("rainbow six") ||
+    has("r6") ||
+    has("free fire") ||
+    has("gaming") ||
+    has("esports") ||
+    has("gameplay") ||
+    has("battle royale") ||
+    has("fps") ||
+    has("moba") ||
+    has("chess") ||
+    has("speedrun")
   ) {
     return "gaming_esports";
   }
   if (
-    ctx.includes("football") ||
-    ctx.includes("soccer") ||
-    ctx.includes("basketball") ||
-    ctx.includes("tennis") ||
-    ctx.includes("badminton") ||
-    ctx.includes("cricket") ||
-    ctx.includes("boxing") ||
-    ctx.includes("mma") ||
-    ctx.includes("martial arts") ||
-    ctx.includes("wrestling") ||
-    ctx.includes("swimming") ||
-    ctx.includes("running") ||
-    ctx.includes("marathon") ||
-    ctx.includes("gym") ||
-    ctx.includes("workout") ||
-    ctx.includes("fitness") ||
-    ctx.includes("bodybuilding") ||
-    ctx.includes("weightlifting") ||
-    ctx.includes("powerlifting") ||
-    ctx.includes("calisthenics") ||
-    ctx.includes("crossfit") ||
-    ctx.includes("yoga") ||
-    ctx.includes("pilates")
+    has("football") ||
+    has("soccer") ||
+    has("basketball") ||
+    has("tennis") ||
+    has("badminton") ||
+    has("cricket") ||
+    has("boxing") ||
+    has("mma") ||
+    has("martial arts") ||
+    has("wrestling") ||
+    has("swimming") ||
+    has("running") ||
+    has("marathon") ||
+    has("gym") ||
+    has("workout") ||
+    has("fitness") ||
+    has("bodybuilding") ||
+    has("weightlifting") ||
+    has("powerlifting") ||
+    has("calisthenics") ||
+    has("crossfit") ||
+    has("yoga") ||
+    has("pilates")
   ) {
     return "athletics_sports";
   }
   if (
-    ctx.includes("cooking") ||
-    ctx.includes("culinary") ||
-    ctx.includes("baking") ||
-    ctx.includes("pastry") ||
-    ctx.includes("chef") ||
-    ctx.includes("food") ||
-    ctx.includes("knife skills") ||
-    ctx.includes("barista") ||
-    ctx.includes("coffee") ||
-    ctx.includes("espresso") ||
-    ctx.includes("cocktail") ||
-    ctx.includes("mixology")
+    has("cooking") ||
+    has("culinary") ||
+    has("baking") ||
+    has("pastry") ||
+    has("chef") ||
+    has("food") ||
+    has("knife skills") ||
+    has("barista") ||
+    has("coffee") ||
+    has("espresso") ||
+    has("cocktail") ||
+    has("mixology")
   ) {
     return "culinary_craft";
   }
@@ -944,6 +949,7 @@ export async function saveRoadmapToSupabase(
     }>;
   }> = [];
   let plannedGraph: RoadmapConceptGraph | null = null;
+  let goalInterpretation = "";
 
   if (typeof window !== "undefined") {
     try {
@@ -975,6 +981,7 @@ export async function saveRoadmapToSupabase(
         if (Array.isArray(planData.days) && planData.days.length > 0) {
           plannedDays = planData.days;
           plannedGraph = planData.conceptGraph ?? null;
+          if (typeof planData.goalInterpretation === "string") goalInterpretation = planData.goalInterpretation.slice(0, 240);
           planUsage = addUsage(planUsage, parseUsage(planData.usage));
         }
       }
@@ -992,6 +999,7 @@ export async function saveRoadmapToSupabase(
     progress_percentage: 0.0,
     last_accessed_at: new Date().toISOString(),
     prior_knowledge: priorKnowledge || undefined,
+    goal_interpretation: goalInterpretation || undefined,
   };
 
   let roadmap: any = null;

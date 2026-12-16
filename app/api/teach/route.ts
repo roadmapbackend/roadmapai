@@ -464,7 +464,8 @@ The structured modules (1-6) stay crisp and scannable; real depth goes into the 
    - Continuous prose in full paragraphs, like a good textbook chapter or a patient tutor. NO bullet points, NO numbered lists, NO tables, no headings inside a body. Separate paragraphs with a blank line. Use **bold** sparingly for key terms and $...$ for math.
    - Each section has a short heading and teaches something the cards only touch: the underlying mechanism and why it works, the reasoning an expert follows, a fuller example narrated end to end, how this connects to neighbouring ideas, and the trade-offs or limits.
    - Do not repeat the cards' wording; extend them. Be concrete and specific to the actual subject, never generic study advice.
-   - Follow deep_dive_guidance for the learner's level and length, and build on learner_background when it is given.`;
+   - Follow deep_dive_guidance for the learner's level and length, and build on learner_background when it is given.
+10. GOAL FIDELITY: Teach topic_title as part of the learner's own goal (domain, and goal_interpretation when given), serving day_title and day_learning_objectives. Examples, scenarios and pitfalls come from that goal's everyday practice. skill_level changes depth, never the field: an advanced learner of data analysis gets harder analysis problems, not distributed infrastructure. If the topic could be read several ways, pick the reading that fits the goal.`;
 
 /** How the deep dive is pitched for each level the learner picked */
 const DEEP_DIVE_LEVEL_GUIDANCE = {
@@ -611,15 +612,33 @@ export async function POST(req: NextRequest) {
     // The learner's level and "what do you already know" answer, as saved on their roadmap
     let learnerLevel = level;
     let learnerBackground = "";
+    let goalInterpretation = "";
+    let dayTitle = "";
+    let dayObjectives: string[] = [];
     if (auth.roadmapId) {
-      const { data: rm } = await auth.supabase
-        .from("roadmaps")
-        .select("skill_level, metadata")
-        .eq("id", auth.roadmapId)
-        .maybeSingle();
+      const [{ data: rm }, { data: topicRow }] = await Promise.all([
+        auth.supabase.from("roadmaps").select("skill_level, metadata").eq("id", auth.roadmapId).maybeSingle(),
+        savedTopicId
+          ? auth.supabase
+              .from("roadmap_topics")
+              .select("roadmap_days(title, learning_objectives)")
+              .eq("id", savedTopicId)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
       if (typeof rm?.skill_level === "string" && rm.skill_level.trim()) learnerLevel = rm.skill_level.trim().toLowerCase();
-      const prior = (rm?.metadata as Record<string, unknown> | null | undefined)?.prior_knowledge;
-      if (typeof prior === "string") learnerBackground = prior.trim().slice(0, 600);
+      const meta = (rm?.metadata as Record<string, unknown> | null | undefined) ?? {};
+      if (typeof meta.prior_knowledge === "string") learnerBackground = meta.prior_knowledge.trim().slice(0, 600);
+      if (typeof meta.goal_interpretation === "string") goalInterpretation = meta.goal_interpretation.trim().slice(0, 240);
+      const dayRaw = (topicRow as { roadmap_days?: unknown } | null)?.roadmap_days;
+      const day = (Array.isArray(dayRaw) ? dayRaw[0] : dayRaw) as { title?: unknown; learning_objectives?: unknown } | undefined;
+      if (typeof day?.title === "string") dayTitle = day.title.trim().slice(0, 200);
+      if (Array.isArray(day?.learning_objectives)) {
+        dayObjectives = day.learning_objectives
+          .filter((o): o is string => typeof o === "string")
+          .map((o) => o.trim().slice(0, 160))
+          .slice(0, 6);
+      }
     }
 
     const depthTier =
@@ -671,6 +690,9 @@ export async function POST(req: NextRequest) {
 
     const userPrompt = JSON.stringify({
       domain: cleanDomain,
+      ...(goalInterpretation ? { goal_interpretation: goalInterpretation } : {}),
+      ...(dayTitle ? { day_title: dayTitle } : {}),
+      ...(dayObjectives.length > 0 ? { day_learning_objectives: dayObjectives } : {}),
       topic_title: cleanTitle,
       topic_description: str(topicDesc, 600),
       skill_level: learnerLevel,
