@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter, usePathname } from "next/navigation";
-import { ArrowUpRight, Plus } from "@/components/ui/icons";
+import { ArrowUpRight, Plus, X } from "@/components/ui/icons";
 import { DaariWordmarkSmall } from "@/components/daari-wordmark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { createClient } from "@/lib/supabase/client";
@@ -55,6 +55,39 @@ export function Navbar({
     };
   }, [pathname]);
   const invertNav = pathname === "/" && overDarkHero;
+
+  // Phone bar: the menu sheet, and hiding the bar while scrolling down
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [barHidden, setBarHidden] = useState(false);
+
+  useEffect(() => {
+    let lastY = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (y < 64) setBarHidden(false);
+      else if (y > lastY + 8) setBarHidden(true);
+      else if (y < lastY - 8) setBarHidden(false);
+      if (Math.abs(y - lastY) > 8 || y < 64) lastY = y;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Any page change closes the menu
+  const [menuPath, setMenuPath] = useState(pathname);
+  if (menuPath !== pathname) {
+    setMenuPath(pathname);
+    setMenuOpen(false);
+  }
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
 
   const [navVisible, setNavVisible] = useState(() => {
     if (pathname !== "/") return true;
@@ -210,7 +243,7 @@ export function Navbar({
       {/* Left Wing: Vertical formation sticking to the left (No horizontal dividing line) */}
       <nav
         aria-label="Primary Navigation"
-        className={`fixed top-5 left-5 sm:top-6 sm:left-8 z-50 flex flex-col items-start gap-1.5 font-mono text-xs select-none transition-opacity duration-700 ease-out ${
+        className={`fixed top-5 left-5 sm:top-6 sm:left-8 z-50 hidden md:flex flex-col items-start gap-1.5 font-mono text-xs select-none transition-opacity duration-700 ease-out ${
           navVisible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
         }`}
       >
@@ -255,7 +288,7 @@ export function Navbar({
 
       {/* Center Crest: Top Center Iconic Logo */}
       <div
-        className={`fixed top-5 sm:top-6 left-1/2 -translate-x-1/2 z-50 flex items-center justify-center select-none pointer-events-auto transition-opacity duration-300 ${
+        className={`fixed top-5 sm:top-6 left-1/2 -translate-x-1/2 z-50 hidden md:flex items-center justify-center select-none pointer-events-auto transition-opacity duration-300 ${
           navVisible ? "opacity-100" : "opacity-0"
         }`}
       >
@@ -290,7 +323,7 @@ export function Navbar({
       {/* Right Wing: Vertical formation sticking to the right (Identical structure to Left Wing) */}
       <nav
         aria-label="User Actions"
-        className={`fixed top-5 right-5 sm:top-6 sm:right-8 z-50 flex flex-col items-end gap-1.5 font-mono text-xs select-none transition-opacity duration-700 ease-out ${
+        className={`fixed top-5 right-5 sm:top-6 sm:right-8 z-50 hidden md:flex flex-col items-end gap-1.5 font-mono text-xs select-none transition-opacity duration-700 ease-out ${
           navVisible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
         }`}
       >
@@ -339,6 +372,128 @@ export function Navbar({
           <ThemeToggle variant="pill" />
         </div>
       </nav>
+
+      {/* Phones: one slim bar that hides while scrolling down, with the links in a menu */}
+      {menuOpen && (
+        <button
+          type="button"
+          aria-label="Close menu"
+          tabIndex={-1}
+          onClick={() => setMenuOpen(false)}
+          className="md:hidden fixed inset-0 z-40 bg-black/50 cursor-default animate-in fade-in duration-200"
+        />
+      )}
+      <div
+        className={`md:hidden fixed top-0 inset-x-0 z-50 pt-[env(safe-area-inset-top)] bg-background/85 backdrop-blur-md border-b border-border/60 text-foreground transition-[transform,opacity] duration-300 ease-out ${
+          navVisible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
+        } ${barHidden && !menuOpen ? "-translate-y-full" : "translate-y-0"}`}
+      >
+        <div className="relative flex h-13 items-center justify-between px-4">
+          <Link
+            href="/"
+            onClick={handleBrandClick}
+            className="inline-flex items-center justify-center h-8 px-3 rounded-lg bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 border border-zinc-950 dark:border-white shadow-sm"
+          >
+            <span className="sr-only">Daari, home</span>
+            <DaariWordmarkSmall className="h-4.5 w-auto" />
+          </Link>
+
+          <Link
+            href="/"
+            onClick={handleBrandClick}
+            aria-label="Home"
+            className="absolute left-1/2 -translate-x-1/2 flex items-center justify-center size-9"
+          >
+            <Image src="/images/logo-light.png" alt="" width={28} height={28} className="size-7 object-contain block dark:hidden" />
+            <Image src="/images/logo-dark.png" alt="" width={28} height={28} className="size-7 object-contain hidden dark:block" />
+          </Link>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                handleDeployClick();
+              }}
+              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-orange-500/15 text-orange-600 dark:text-orange-400 text-xs uppercase tracking-wider font-bold font-body cursor-pointer"
+            >
+              <Plus className="size-3 stroke-[2.5]" />
+              Start
+            </button>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-expanded={menuOpen}
+              aria-controls="phone-menu"
+              aria-label={menuOpen ? "Close menu" : "Open menu"}
+              className="inline-flex items-center justify-center size-10 -mr-1.5 rounded-lg text-foreground hover:bg-foreground/5 cursor-pointer"
+            >
+              {menuOpen ? (
+                <X className="size-5" />
+              ) : (
+                <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" aria-hidden="true">
+                  <path d="M4 7h16M4 12h16M4 17h16" />
+                </svg>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {menuOpen && (
+          <>
+            <nav
+              id="phone-menu"
+              aria-label="Menu"
+              className="border-t border-border/60 bg-background px-2 pb-3 pt-1 font-body animate-in fade-in slide-in-from-top-2 duration-200"
+            >
+              {[
+                { label: "Paths", href: "/#portfolio", onClick: handleCurriculaClick, current: false },
+                { label: "Studio", href: "/studio", onClick: handleStudioClick, current: pathname === "/studio" },
+                { label: "Usage", href: "/billing", onClick: handleQuotaClick, current: pathname === "/billing" },
+                { label: "About", href: "/about", onClick: undefined, current: pathname === "/about" },
+              ].map((item) => (
+                <Link
+                  key={item.label}
+                  href={item.href}
+                  aria-current={item.current ? "page" : undefined}
+                  onClick={(e) => {
+                    setMenuOpen(false);
+                    item.onClick?.(e);
+                  }}
+                  className={`flex items-center min-h-11 px-3 rounded-lg text-sm uppercase tracking-wider font-medium hover:bg-foreground/5 ${
+                    item.current ? "text-orange-600 dark:text-orange-400" : "text-foreground"
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              ))}
+              <div className="mt-1 flex items-center justify-between border-t border-border/60 px-3 pt-3">
+                <ThemeToggle variant="pill" />
+                {internalUser ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void handleSignOut();
+                    }}
+                    className="min-h-11 px-3 rounded-lg text-sm uppercase tracking-wider font-medium text-muted-foreground hover:text-red-600 cursor-pointer"
+                  >
+                    Logout
+                  </button>
+                ) : (
+                  <Link
+                    href="/login"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex items-center min-h-11 px-3 rounded-lg text-sm uppercase tracking-wider font-medium text-foreground"
+                  >
+                    Sign In
+                  </Link>
+                )}
+              </div>
+            </nav>
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -420,7 +420,7 @@ export default function StudioPage() {
       <div className="pointer-events-none fixed top-1/2 -left-48 w-[450px] h-[450px] bg-white/[0.02] blur-[160px] rounded-full z-0 opacity-40 dark:opacity-60" />
 
       {/* Top Header Blur Fade Mask */}
-      <div className="fixed top-0 inset-x-0 h-32 sm:h-36 pointer-events-none z-40 bg-gradient-to-b from-background via-background/70 to-transparent backdrop-blur-xl transition-all duration-300 [mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)]" />
+      <div className="fixed top-0 inset-x-0 hidden md:block md:h-36 pointer-events-none z-40 bg-gradient-to-b from-background via-background/70 to-transparent backdrop-blur-xl transition-all duration-300 [mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)]" />
 
       {/* =========================================================================
           ANIMATION STAGE 1: GREETING ("Hey [Name]" + "Welcome to the studio")
@@ -514,7 +514,7 @@ export default function StudioPage() {
           STAGE 3: THE STUDIO REPERTOIRE (ROADMAP MATRIX)
           ========================================================================= */}
       {stage === "repertoire" && (
-        <main className="pt-32 sm:pt-36 lg:pt-40 pb-24 max-w-[1420px] 2xl:max-w-[1460px] w-full mx-auto px-4 sm:px-6 lg:px-8 relative z-20 animate-in fade-in duration-700">
+        <main className="pt-20 sm:pt-24 md:pt-36 lg:pt-40 pb-24 max-w-[1420px] 2xl:max-w-[1460px] w-full mx-auto px-4 sm:px-6 lg:px-8 relative z-20 animate-in fade-in duration-700">
           {/* Header Row */}
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-8 border-b border-border dark:border-white/10 mb-10">
             <div>

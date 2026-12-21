@@ -598,10 +598,10 @@ function WorkspaceContent() {
   return (
     <div className="min-h-screen bg-background text-foreground font-sans relative overflow-x-hidden selection:bg-orange-500/30 selection:text-orange-950 dark:selection:text-orange-100 transition-colors duration-200">
       {/* Progressive Gradient Blur at Top of Studio - Seamlessly fades into clear content */}
-      <div className="fixed top-0 inset-x-0 h-32 sm:h-36 pointer-events-none z-40 bg-gradient-to-b from-background via-background/70 to-transparent backdrop-blur-xl transition-all duration-300 [mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)]" />
+      <div className="fixed top-0 inset-x-0 hidden md:block md:h-36 pointer-events-none z-40 bg-gradient-to-b from-background via-background/70 to-transparent backdrop-blur-xl transition-all duration-300 [mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)]" />
 
       {/* Main Workspace Layout - Scaled safely between left/right fixed navbars */}
-      <main className="pt-32 sm:pt-36 lg:pt-40 pb-16 max-w-[1420px] 2xl:max-w-[1460px] w-full mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
+      <main className="pt-20 sm:pt-24 md:pt-36 lg:pt-40 pb-16 max-w-[1420px] 2xl:max-w-[1460px] w-full mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
         {/* Trajectory Switcher Bar */}
         {userRoadmaps.length > 1 && (
           <div className="mb-5 flex flex-wrap items-center justify-between gap-4 font-mono text-xs">

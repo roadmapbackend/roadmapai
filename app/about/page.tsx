@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 export default function AboutPage() {
   return (
     <div className="min-h-screen bg-background text-foreground font-sans overflow-x-clip transition-colors duration-200">
-      <main className="mx-auto max-w-4xl px-6 sm:px-10 pt-44 sm:pt-48 pb-12">
+      <main className="mx-auto max-w-4xl px-6 sm:px-10 pt-24 md:pt-48 pb-12">
         <header className="mb-20 sm:mb-28">
           <h1>
             <span className="sr-only">Daari</span>
