@@ -740,7 +740,7 @@ function WorkspaceContent() {
                         <TabsTrigger
                           key={tab}
                           value={tab}
-                          className="flex-1 sm:flex-none shrink-0 px-2.5 sm:px-3.5 text-[11px] sm:text-xs tracking-wide sm:tracking-wider"
+                          className="flex-1 sm:flex-none shrink-0 max-sm:px-2.5 max-sm:normal-case max-sm:tracking-normal"
                         >
                           {tab.charAt(0).toUpperCase() + tab.slice(1)}
                         </TabsTrigger>
