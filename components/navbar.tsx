@@ -238,6 +238,8 @@ export function Navbar({
     startPath();
   };
 
+  const phoneBarShown = navVisible && (!barHidden || menuOpen);
+
   return (
     <div className={invertNav ? "dark contents" : "contents"}>
       {/* Left Wing: Vertical formation sticking to the left (No horizontal dividing line) */}
@@ -373,26 +375,30 @@ export function Navbar({
         </div>
       </nav>
 
-      {/* Phones: one slim bar that hides while scrolling down, with the links in a menu */}
+      {/* Phones: a floating pill that glides away while scrolling down, with the links in a menu */}
       {menuOpen && (
         <button
           type="button"
           aria-label="Close menu"
           tabIndex={-1}
           onClick={() => setMenuOpen(false)}
-          className="md:hidden fixed inset-0 z-40 bg-black/50 cursor-default animate-in fade-in duration-200"
+          className="md:hidden fixed inset-0 z-40 bg-black/50 cursor-default animate-[phoneBackdropIn_250ms_ease-out]"
         />
       )}
       <div
-        className={`md:hidden fixed top-0 inset-x-0 z-50 pt-[env(safe-area-inset-top)] bg-background/85 backdrop-blur-md border-b border-border/60 text-foreground transition-[transform,opacity] duration-300 ease-out ${
-          navVisible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
-        } ${barHidden && !menuOpen ? "-translate-y-full" : "translate-y-0"}`}
+        className={`md:hidden fixed top-0 inset-x-0 z-50 px-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] text-foreground pointer-events-none transition-[translate,opacity,scale] duration-[650ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform ${
+          phoneBarShown ? "translate-y-0 scale-100 opacity-100" : "-translate-y-[calc(100%+1rem)] scale-95 opacity-0"
+        }`}
       >
-        <div className="relative flex h-13 items-center justify-between px-4">
+        <div
+          className={`relative flex h-12 items-center justify-between pl-1.5 pr-1 rounded-full border border-border/70 bg-background/80 backdrop-blur-xl shadow-lg shadow-black/25 ${
+            phoneBarShown ? "pointer-events-auto" : "pointer-events-none"
+          }`}
+        >
           <Link
             href="/"
             onClick={handleBrandClick}
-            className="inline-flex items-center justify-center h-8 px-3 rounded-lg bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 border border-zinc-950 dark:border-white shadow-sm"
+            className="inline-flex items-center justify-center h-9 px-3.5 rounded-full bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 border border-zinc-950 dark:border-white shadow-sm"
           >
             <span className="sr-only">Daari, home</span>
             <DaariWordmarkSmall className="h-4.5 w-auto" />
@@ -415,7 +421,7 @@ export function Navbar({
                 setMenuOpen(false);
                 handleDeployClick();
               }}
-              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-orange-500/15 text-orange-600 dark:text-orange-400 text-xs uppercase tracking-wider font-bold font-body cursor-pointer"
+              className="inline-flex items-center gap-1 h-9 px-3 rounded-full bg-orange-500/15 text-orange-600 dark:text-orange-400 text-xs uppercase tracking-wider font-bold font-body cursor-pointer"
             >
               <Plus className="size-3 stroke-[2.5]" />
               Start
@@ -426,7 +432,7 @@ export function Navbar({
               aria-expanded={menuOpen}
               aria-controls="phone-menu"
               aria-label={menuOpen ? "Close menu" : "Open menu"}
-              className="inline-flex items-center justify-center size-10 -mr-1.5 rounded-lg text-foreground hover:bg-foreground/5 cursor-pointer"
+              className="inline-flex items-center justify-center size-10 rounded-full text-foreground hover:bg-foreground/5 cursor-pointer"
             >
               {menuOpen ? (
                 <X className="size-5" />
@@ -444,7 +450,7 @@ export function Navbar({
             <nav
               id="phone-menu"
               aria-label="Menu"
-              className="border-t border-border/60 bg-background px-2 pb-3 pt-1 font-body animate-in fade-in slide-in-from-top-2 duration-200"
+              className="pointer-events-auto mt-2 rounded-3xl border border-border/70 bg-background/95 backdrop-blur-xl shadow-xl shadow-black/30 px-2 pb-2 pt-2 font-body origin-top animate-[phoneMenuIn_320ms_cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none"
             >
               {[
                 { label: "Paths", href: "/#portfolio", onClick: handleCurriculaClick, current: false },
@@ -460,7 +466,7 @@ export function Navbar({
                     setMenuOpen(false);
                     item.onClick?.(e);
                   }}
-                  className={`flex items-center min-h-11 px-3 rounded-lg text-sm uppercase tracking-wider font-medium hover:bg-foreground/5 ${
+                  className={`flex items-center min-h-11 px-3 rounded-2xl text-sm uppercase tracking-wider font-medium hover:bg-foreground/5 ${
                     item.current ? "text-orange-600 dark:text-orange-400" : "text-foreground"
                   }`}
                 >

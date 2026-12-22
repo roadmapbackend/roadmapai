@@ -387,6 +387,9 @@ div[data-agentation-portal] input {
 .is-drawn .home-summit-ring { transform-box: fill-box; transform-origin: center; animation: homeFade 0.6s ease-out forwards, homePulse 2.8s ease-out 3s infinite; }
 @keyframes homeRouteDraw { to { stroke-dashoffset: 0; } }
 @keyframes homeFade { to { opacity: 1; } }
+/* Phone menu: the card drops out of the pill on a soft curve, the page dims behind it */
+@keyframes phoneMenuIn { from { opacity: 0; transform: translateY(-8px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes phoneBackdropIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes homePulse { 0% { transform: scale(1); opacity: 1; } 70%,100% { transform: scale(1.9); opacity: 0; } }
 
 /* Headline rises in once the intro hands over */

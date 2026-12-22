@@ -725,7 +725,7 @@ function WorkspaceContent() {
 
           {/* Right Column: Agent 3 Masterclass Panel - Ultra-Wide (9 cols) */}
           <div className="lg:col-span-8 xl:col-span-9 2xl:col-span-9 min-w-0">
-            <Card className="idle-card p-6 sm:p-8 shadow-xs relative min-h-[700px]">
+            <Card className="idle-card p-4 sm:p-8 shadow-xs relative min-h-[700px]">
               <Tabs value={activeTab} onValueChange={setActiveTab}>
                 {/* Header Tabs */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-border gap-4">
@@ -733,13 +733,18 @@ function WorkspaceContent() {
                     <span className="text-sm text-muted-foreground">{selectedLabel}</span>
                   </div>
 
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <TabsList>
-                      <TabsTrigger value="lesson">Lesson</TabsTrigger>
-                      <TabsTrigger value="map">Map</TabsTrigger>
-                      <TabsTrigger value="code">Code</TabsTrigger>
-                      <TabsTrigger value="citations">Citations</TabsTrigger>
-                      <TabsTrigger value="courses">Courses</TabsTrigger>
+                  <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                    {/* On phones the tabs fill the row and scroll sideways if they still don't fit */}
+                    <TabsList className="w-full sm:w-auto justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                      {(["lesson", "map", "code", "citations", "courses"] as const).map((tab) => (
+                        <TabsTrigger
+                          key={tab}
+                          value={tab}
+                          className="flex-1 sm:flex-none shrink-0 px-2.5 sm:px-3.5 text-[11px] sm:text-xs tracking-wide sm:tracking-wider"
+                        >
+                          {tab.charAt(0).toUpperCase() + tab.slice(1)}
+                        </TabsTrigger>
+                      ))}
                     </TabsList>
 
                     {/* Masterclass Text Zoom Controls */}
@@ -886,12 +891,12 @@ function WorkspaceContent() {
                         <div className="space-y-6">
                           {currentLesson.practical_examples.map((ex, idx) => (
                             <div key={idx} className="rounded-xl border border-border bg-background overflow-hidden shadow-xs">
-                              <div className="px-4 py-2.5 bg-card border-b border-border flex items-center justify-between">
-                                <div className="flex items-center gap-2">
+                              <div className="px-3 sm:px-4 py-2.5 bg-card border-b border-border flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
                                   <Badge variant="amber" className="text-[10px] py-0 px-2 font-mono">
                                     {ex.language || "CODE"}
                                   </Badge>
-                                  <span className="text-xs font-mono font-semibold text-foreground">{ex.title}</span>
+                                  <span className="text-xs font-mono font-semibold text-foreground truncate">{ex.title}</span>
                                 </div>
                                 <Button
                                   variant="ghost"
@@ -901,12 +906,12 @@ function WorkspaceContent() {
                                     setCopiedCodeIndex(idx);
                                     setTimeout(() => setCopiedCodeIndex(null), 2000);
                                   }}
-                                  className="text-[11px] font-mono h-7 px-2.5"
+                                  className="text-[11px] font-mono h-7 px-2.5 shrink-0"
                                 >
-                                  {copiedCodeIndex === idx ? "✓ Copied" : "Copy Code"}
+                                  {copiedCodeIndex === idx ? "✓ Copied" : "Copy"}
                                 </Button>
                               </div>
-                              <pre className="p-4 text-xs font-mono text-foreground overflow-x-auto leading-relaxed">
+                              <pre className="p-3 sm:p-4 text-xs font-mono text-foreground overflow-x-auto leading-relaxed max-w-full">
                                 <code>{ex.code}</code>
                               </pre>
                             </div>
@@ -938,8 +943,8 @@ function WorkspaceContent() {
                                   </a>
                                 )}
                               </div>
-                              <h4 className="text-sm font-semibold text-foreground mt-2">{cite.title}</h4>
-                              {cite.snippet && <p className="text-xs text-muted-foreground mt-2 italic leading-relaxed">{cite.snippet}</p>}
+                              <h4 className="text-sm font-semibold text-foreground mt-2 break-words">{cite.title}</h4>
+                              {cite.snippet && <p className="text-xs text-muted-foreground mt-2 italic leading-relaxed break-words">{cite.snippet}</p>}
                             </Card>
                           ))}
                         </div>
@@ -959,10 +964,10 @@ function WorkspaceContent() {
                             return (
                               <Card
                                 key={idx}
-                                className="idle-card p-4 flex items-center justify-between gap-4 shadow-xs"
+                                className="idle-card p-4 flex flex-col items-start sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 shadow-xs"
                               >
-                                <div>
-                                  <div className="flex items-center gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     <Badge variant="purple">
                                       {course.platform}
                                     </Badge>
@@ -970,13 +975,14 @@ function WorkspaceContent() {
                                       {course.level}
                                     </Badge>
                                   </div>
-                                  <h4 className="text-sm font-semibold text-foreground mt-2">{course.title}</h4>
+                                  <h4 className="text-sm font-semibold text-foreground mt-2 break-words">{course.title}</h4>
                                 </div>
                               {course.url && (
                                 <a
                                   href={course.url}
                                   target="_blank"
                                   rel="noopener noreferrer"
+                                  className="shrink-0"
                                 >
                                   <Button variant="outline" size="sm" className="flex items-center gap-1">
                                     <span>Enroll</span>
