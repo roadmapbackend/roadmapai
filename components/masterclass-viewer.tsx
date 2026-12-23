@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { LessonConceptGraph } from "@/components/lesson-concept-graph";
 import { parseStructuredLesson, type StructuredLesson } from "@/lib/curriculum-graph";
 import { cn } from "@/lib/utils";
+import { renderLatexFallback } from "@/lib/safe-html";
 import {
   Network,
   Code2,
@@ -27,7 +28,10 @@ import {
 declare global {
   interface Window {
     katex?: {
-      renderToString: (tex: string, options?: { displayMode?: boolean; throwOnError?: boolean }) => string;
+      renderToString: (
+        tex: string,
+        options?: { displayMode?: boolean; throwOnError?: boolean; trust?: boolean; strict?: string; maxExpand?: number; maxSize?: number }
+      ) => string;
     };
     mermaid?: {
       initialize: (config: any) => void;
@@ -39,52 +43,6 @@ declare global {
 /**
  * Universal mathematical fallback parser for LaTeX equations when KaTeX CDN is offline or hydrating
  */
-function renderLatexFallback(tex: string, isBlock: boolean = false): string {
-  let cleaned = tex
-    .replace(/\\text\{([^}]+)\}/g, "$1")
-    .replace(/\\mathbb\{E\}/g, "𝔼")
-    .replace(/\\mathbb\{R\}/g, "ℝ")
-    .replace(/\\mathbb\{P\}/g, "ℙ")
-    .replace(/\\mathcal\{N\}/g, "𝒩")
-    .replace(/\\mu/g, "μ")
-    .replace(/\\sigma/g, "σ")
-    .replace(/\\alpha/g, "α")
-    .replace(/\\beta/g, "β")
-    .replace(/\\gamma/g, "γ")
-    .replace(/\\theta/g, "θ")
-    .replace(/\\lambda/g, "λ")
-    .replace(/\\varphi/g, "φ")
-    .replace(/\\Delta/g, "Δ")
-    .replace(/\\Phi/g, "Φ")
-    .replace(/\\epsilon/g, "ε")
-    .replace(/\\rho/g, "ρ")
-    .replace(/\\dots/g, "…")
-    .replace(/\\cdot/g, "·")
-    .replace(/\\times/g, "×")
-    .replace(/\\le/g, "≤")
-    .replace(/\\ge/g, "≥")
-    .replace(/\\neq/g, "≠")
-    .replace(/\\approx/g, "≈")
-    .replace(/\\to/g, "→")
-    .replace(/\\infty/g, "∞")
-    .replace(/\\in/g, "∈")
-    .replace(/\\pm/g, "±")
-    .replace(/\\sqrt\{([^}]+)\}/g, "√($1)")
-    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, "($1 / $2)")
-    .replace(/\\sum_\{([^}]+)\}\^\{([^}]+)\}/g, "∑($1..$2)")
-    .replace(/\\sum/g, "∑")
-    .replace(/\\lim_\{([^}]+)\}/g, "lim($1)")
-    .replace(/\^\{([^}]+)\}/g, "<sup>$1</sup>")
-    .replace(/\^([0-9a-zA-Z])/g, "<sup>$1</sup>")
-    .replace(/_\{([^}]+)\}/g, "<sub>$1</sub>")
-    .replace(/_([0-9a-zA-Z])/g, "<sub>$1</sub>");
-
-  if (isBlock) {
-    return `<div class="math-display-card text-foreground font-serif tracking-wide py-3 text-base">${cleaned}</div>`;
-  }
-  return `<span class="math-inline text-foreground font-serif text-[1.05em] px-1">${cleaned}</span>`;
-}
-
 /**
  * Renders LaTeX using KaTeX if available, otherwise falls back gracefully
  */
@@ -98,6 +56,10 @@ function MathEquation({ math, isBlock = false }: { math: string; isBlock?: boole
         rendered = window.katex.renderToString(math.trim(), {
           displayMode: isBlock,
           throwOnError: false,
+          trust: false,
+          strict: "warn",
+          maxExpand: 1000,
+          maxSize: 20,
         });
         if (isBlock) {
           rendered = `<div class="math-display-card text-foreground overflow-x-auto">${rendered}</div>`;
@@ -272,10 +234,11 @@ function ArchitectureDiagram({
                 stroke: ${isDark ? '#38bdf8' : '#0284c7'} !important;
               }
             `,
-            securityLevel: "loose",
+            // Strict: no HTML labels and no click handlers, since diagrams come from AI text
+            securityLevel: "strict",
             flowchart: {
               useMaxWidth: true,
-              htmlLabels: true,
+              htmlLabels: false,
               curve: "basis",
               padding: 12,
             },
@@ -290,6 +253,13 @@ function ArchitectureDiagram({
               const r = isCluster ? "14" : "10";
               const cleaned = match.replace(/\srx="[^"]*"/g, "").replace(/\sry="[^"]*"/g, "");
               return cleaned.replace("<rect", `<rect rx="${r}" ry="${r}"`);
+            });
+
+            const DOMPurify = (await import("dompurify")).default;
+            styledSvg = DOMPurify.sanitize(styledSvg, {
+              USE_PROFILES: { svg: true, svgFilters: true },
+              FORBID_TAGS: ["foreignObject", "script", "a"],
+              FORBID_ATTR: ["href", "xlink:href"],
             });
 
             setSvgContent(styledSvg);
