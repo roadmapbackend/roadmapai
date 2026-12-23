@@ -10,6 +10,8 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  // pdf.js loads its worker and font data from its own folder at run time: keep it out of the server bundle
+  serverExternalPackages: ["pdfjs-dist", "unpdf"],
   async headers() {
     return [
       {
