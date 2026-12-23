@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { cleanDeep, dataBlock, DATA_BLOCK_RULES } from "@/lib/security/content-clean";
 import { generateJson } from "@/lib/gemini";
 import { requireAuthAndQuota, recordServerTokenUsage } from "@/lib/server-auth";
 import { assertSafeUserContent, ContentPolicyError } from "@/lib/security/safety";
@@ -239,7 +240,7 @@ ANTI-NUDGE & SAFETY LOCK (HIGHEST PRIORITY):
 export async function POST(req: NextRequest) {
   let body: Record<string, unknown>;
   try {
-    body = await req.json();
+    body = cleanDeep(await req.json());
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
@@ -346,7 +347,8 @@ export async function POST(req: NextRequest) {
   const confidence = clamp(body.confidence, 1, 3) as Confidence;
   const history = (Array.isArray(body.history) ? body.history : []).slice(-8).map((m) => ({
     role: m?.role === "user" ? "learner" : "examiner",
-    text: text(m?.content, 1500),
+    // Sent back by the browser, so untrusted whoever wrote it
+    text: dataBlock(m?.role === "user" ? "learner turn" : "earlier examiner turn", text(m?.content, 1500)),
   }));
 
   const task: Record<Action, string> = {
@@ -377,7 +379,7 @@ export async function POST(req: NextRequest) {
     turns: state.turns,
     planted_flaw: state.plantedFlaw,
     recent_conversation: history,
-    ...(action === "answer" ? { learner_answer: message, learner_confidence: confidence } : {}),
+    ...(action === "answer" ? { learner_answer: dataBlock("learner answer", message), learner_confidence: confidence } : {}),
   });
 
   let turn: ModelTurn;
@@ -385,7 +387,7 @@ export async function POST(req: NextRequest) {
   try {
     const judging = action === "answer";
     ({ value: turn, usage } = await generateJson(
-      { system: SYSTEM, user: userPrompt },
+      { system: `${SYSTEM}\n\n${DATA_BLOCK_RULES}`, user: userPrompt },
       buildSchema(judging),
       (value) => validateTurn(value, judging),
       { deadlineMs: 32000, temperature: 0.5, maxOutputTokens: 4096, task: "socratic", userId: auth.user.id }

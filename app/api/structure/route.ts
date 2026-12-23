@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { cleanDeep } from "@/lib/security/content-clean";
 import { readGeminiUsage } from "@/lib/usage";
 import { requireAuthAndQuota, recordServerTokenUsage } from "@/lib/server-auth";
 import {
@@ -39,7 +40,7 @@ function cleanAndParseJson(raw: string): any {
 export async function POST(req: NextRequest) {
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    body = (cleanDeep(await req.json())) as Record<string, unknown>;
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }

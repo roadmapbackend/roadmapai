@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { cleanDeep, dataBlock, DATA_BLOCK_RULES } from "@/lib/security/content-clean";
 import { generateJson } from "@/lib/gemini";
 import { requireAuthAndQuota, recordServerTokenUsage } from "@/lib/server-auth";
 import { assertSafeUserContent, ContentPolicyError } from "@/lib/security/safety";
@@ -242,7 +243,7 @@ You design rigorous, non-linear learning roadmaps structured as a Directed Acycl
 export async function POST(req: NextRequest) {
   let body: Record<string, unknown>;
   try {
-    body = await req.json();
+    body = cleanDeep(await req.json());
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
@@ -308,7 +309,7 @@ export async function POST(req: NextRequest) {
         target_topics_per_day:
           topicRange.min === topicRange.max ? topicRange.min : `${topicRange.min} to ${topicRange.max}`,
         skill_level: skillLevel,
-        ...(priorKnowledge ? { prior_knowledge_and_goals: priorKnowledge } : {}),
+        ...(priorKnowledge ? { prior_knowledge_and_goals: dataBlock("learner background", priorKnowledge) } : {}),
         ...(goalInterpretation ? { goal_interpretation: goalInterpretation } : {}),
         ...(priorSummary.length > 0 ? { prior_topics_summary: priorSummary } : {}),
         instructions: `Generate EXACTLY ${count} days covering Day ${startDay} through Day ${endDay} of this ${totalDays}-day roadmap for "${domain}". Ensure each day has ${topicRange.min}-${topicRange.max} topics whose estimated_minutes sum to ~${Math.round(dailyHours * 60)} minutes, with typed cross-day DAG edges.`,
@@ -318,7 +319,7 @@ export async function POST(req: NextRequest) {
       if (budgetLeft < 8000) throw new Error("Planning ran out of time before the last days");
 
       const { value, usage } = await generateJson(
-        { system: SYSTEM, user: userPrompt },
+        { system: `${SYSTEM}\n\n${DATA_BLOCK_RULES}`, user: userPrompt },
         PLAN_SCHEMA,
         (raw) => validatePlanChunk(raw, startDay, endDay, dailyHours, knownKeys),
         {

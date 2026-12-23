@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { cleanDeep, dataBlock, DATA_BLOCK_RULES, safeLink } from "@/lib/security/content-clean";
 import { generateJson } from "@/lib/gemini";
 import { requireAuthAndQuota, recordServerTokenUsage } from "@/lib/server-auth";
 import { assertSafeUserContent, ContentPolicyError } from "@/lib/security/safety";
@@ -505,7 +506,7 @@ async function readSavedLesson(supabase: ServerSupabase, topicId: string, estima
 export async function POST(req: NextRequest) {
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    body = (cleanDeep(await req.json())) as Record<string, unknown>;
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
@@ -688,6 +689,9 @@ export async function POST(req: NextRequest) {
             maxOutputTokens: 8192,
           };
 
+    // Hosts the learner's own materials link to (filled in materials mode)
+    const linkHosts: string[] = [];
+
     const userPrompt = JSON.stringify({
       domain: cleanDomain,
       ...(goalInterpretation ? { goal_interpretation: goalInterpretation } : {}),
@@ -696,7 +700,7 @@ export async function POST(req: NextRequest) {
       topic_title: cleanTitle,
       topic_description: str(topicDesc, 600),
       skill_level: learnerLevel,
-      ...(learnerBackground ? { learner_background: learnerBackground } : {}),
+      ...(learnerBackground ? { learner_background: dataBlock("learner background", learnerBackground) } : {}),
       deep_dive_guidance: `${DEEP_DIVE_LEVEL_GUIDANCE[deepDiveLevel(learnerLevel)]} Length: ${depthTier.deepDiveTarget}.`,
       study_minutes_budget: minutes,
       daily_hours_commitment: hours,
@@ -709,7 +713,7 @@ export async function POST(req: NextRequest) {
 
     try {
       const { value, usage } = await generateJson(
-        { system: SYSTEM, user: userPrompt },
+        { system: `${SYSTEM}\n\n${DATA_BLOCK_RULES}`, user: userPrompt },
         TEACH_SCHEMA,
         validateTeachPayload,
         {
@@ -727,8 +731,9 @@ export async function POST(req: NextRequest) {
         topic_id: topicId,
         content_markdown,
         practical_examples: value.practical_examples,
-        citations: value.citations,
-        recommended_courses: value.recommended_courses,
+        // Links only to trusted sites or the learner's own materials; anything else keeps its title but loses the link
+        citations: value.citations.map((c) => ({ ...c, url: safeLink(c.url, linkHosts) ?? "" })),
+        recommended_courses: value.recommended_courses.map((c) => ({ ...c, url: safeLink(c.url, linkHosts) ?? "" })),
       };
 
       // Saved here (under the user's RLS) so a waiting request, or the next visit, reuses it

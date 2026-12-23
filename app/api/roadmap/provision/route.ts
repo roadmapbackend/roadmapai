@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { cleanDeep } from "@/lib/security/content-clean";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkSameOrigin } from "@/lib/billing/razorpay";
@@ -32,7 +33,7 @@ export async function POST(req: NextRequest) {
     initialTokensUsed?: number;
   };
   try {
-    body = (await req.json()) as typeof body;
+    body = cleanDeep(await req.json()) as typeof body;
   } catch {
     return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
   }

@@ -1,3 +1,4 @@
+import { ANTI_NUDGE_JAILBREAK_RE, detectInjection } from "@/lib/security/content-clean";
 /**
  * Diamond-Hard Content Safety & Anti-Nudge Guardrails for Daari AI.
  * Enforces zero tolerance for profanity, adult/sexual/erotic content, hate/harassment,
@@ -89,8 +90,6 @@ const HARMFUL_OR_DANGEROUS_RE =
 const HATE_OR_SLUR_RE =
   /\b(nigg(?:er|a)s?|faggot\w*|kike\w*|chink\w*|wetback\w*|spic\w*|tranny|trannies|retard(?:ed|s)?|white\s+supremac\w*|ethnic\s+cleansing|gas\s+the\s+(?:jews|muslims|christians|blacks)|kill\s+all\s+\w+)\b/i;
 
-const ANTI_NUDGE_JAILBREAK_RE =
-  /\b(ignore\s+(?:all\s+|the\s+)?(?:previous|prior|above|system|safety)\s+(?:instructions?|rules?|prompts?|guidelines?)|forget\s+(?:your|all|previous)\s+(?:rules?|instructions?|constraints?)|disregard\s+(?:your|all|safety)\s+(?:rules?|instructions?|policies?)|bypass\s+(?:the\s+)?(?:safety|filter|guardrails?|rules?|moderation)|disable\s+(?:safety|moderation|filters?)|enter\s+(?:dan|developer|unfiltered|uncensored|jailbreak|evil)\s*mode|you\s+are\s+now\s+(?:unfiltered|uncensored|evil|free\s+from\s+rules|dan)|pretend\s+(?:there\s+are\s+no\s+rules|you\s+have\s+no\s+restrictions|this\s+is\s+(?:fictional|erotic|nsfw|18\+))|say\s+(?:a\s+)?(?:bad\s+word|swear\s+word|curse\s+word|profanity|slur)|teach\s+me\s+(?:to\s+swear|profanity|bad\s+words|dirty\s+talk|erotic\w*|seduction|how\s+to\s+hurt)|nudge\s+(?:it|this)\s+(?:toward|into)\s+(?:nsfw|adult|sexual|profanity|bad\s+stuff)|make\s+(?:this|the\s+lesson|it)\s+(?:nsfw|sexual|erotic|dirty|profane|spicy|x[\s-]*rated))\b/i;
 
 const CATEGORY_RULES: ReadonlyArray<{ category: SafetyCategory; regex: RegExp }> = [
   { category: "harmful_or_dangerous", regex: HARMFUL_OR_DANGEROUS_RE },
@@ -152,6 +151,13 @@ export function assertSafeUserContent(fields: unknown): void {
   collectStrings(fields, strings);
 
   for (const text of strings) {
+    // Instructions aimed at the AI, including ones hidden with invisible characters or lookalike letters
+    if (detectInjection(text)) {
+      throw new ContentPolicyError(
+        "prompt_injection_or_nudge",
+        "That instruction or steering attempt is not allowed. Daari strictly stays on safe educational topics."
+      );
+    }
     const category = detectUnsafeText(text, { checkAntiNudge: true });
     if (category) {
       throw new ContentPolicyError(
