@@ -12,6 +12,15 @@ const nextConfig: NextConfig = {
   output: "standalone",
   // pdf.js loads its worker and font data from its own folder at run time: keep it out of the server bundle
   serverExternalPackages: ["pdfjs-dist", "unpdf"],
+  // ...and those run-time files are invisible to the build's file tracing, so list them for the routes that read PDFs
+  outputFileTracingIncludes: {
+    "/api/sources/**": [
+      "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+      "./node_modules/pdfjs-dist/standard_fonts/**/*",
+      "./node_modules/pdfjs-dist/cmaps/**/*",
+      "./node_modules/unpdf/dist/**/*",
+    ],
+  },
   async headers() {
     return [
       {

@@ -27,6 +27,10 @@ import {
 import { ArrowRight, Loader2, ShieldCheck } from "@/components/ui/icons";
 import { showTelemetryToast } from "@/components/ui/telemetry-toast";
 import { getGoalClarification, type GoalClarification } from "@/lib/goal-clarify";
+import { emptySourceSelection, SourceModePanel, type SourceSelection } from "@/components/source-mode-panel";
+import { continueReadingSources } from "@/lib/sources/client";
+
+const TIER_RANK: Record<PaidRoadmapTier, number> = { sprint: 0, mastery: 1, deep: 2 };
 
 export interface PathPreset {
   subject?: string;
@@ -62,6 +66,8 @@ export function CreateRoadmapDialog() {
   const [skillLevel, setSkillLevel] = useState<SkillLevel>("intermediate");
   const [priorKnowledge, setPriorKnowledge] = useState("");
   const [isBuilding, setIsBuilding] = useState(false);
+  const [sourceSel, setSourceSel] = useState<SourceSelection>(emptySourceSelection);
+  const onSourcesChange = useCallback((sel: SourceSelection) => setSourceSel(sel), []);
 
   const [freeAvailable, setFreeAvailable] = useState<boolean>(true);
   const [billingExempt, setBillingExempt] = useState(false);
@@ -73,7 +79,14 @@ export function CreateRoadmapDialog() {
   } | null>(null);
 
   const tooLongForFree = days > FREE_ROADMAP_MAX_DAYS;
-  const needsPayment = !billingExempt && !unusedPaidOrder && (!freeAvailable || tooLongForFree);
+  // Materials need a paid tier big enough for them; a ready paid pass counts only if it is big enough
+  const materialsTier = sourceSel.mode === "materials" ? sourceSel.minTier ?? "sprint" : null;
+  const paidPassFits = Boolean(unusedPaidOrder && (!materialsTier || TIER_RANK[unusedPaidOrder.tier] >= TIER_RANK[materialsTier]));
+  const needsPayment =
+    !billingExempt && !paidPassFits && (!freeAvailable || tooLongForFree || Boolean(materialsTier));
+  const scheduleTier = recommendTierForSchedule(days, hours);
+  const checkoutTier: PaidRoadmapTier =
+    materialsTier && TIER_RANK[materialsTier] > TIER_RANK[scheduleTier] ? materialsTier : scheduleTier;
 
   const userId = user?.id;
 
@@ -167,8 +180,12 @@ export function CreateRoadmapDialog() {
         hours,
         skillLevel,
         priorKnowledge.trim(),
-        paidOrderId
+        paidOrderId,
+        { mode: sourceSel.mode, ids: sourceSel.sourceIds }
       );
+      // Scanned pages of materials are read now that the roadmap's budget can pay for them
+      if (sourceSel.mode === "materials") continueReadingSources(sourceSel.sources);
+      if (result.sourceWarning) showTelemetryToast({ type: "info", title: "About your files", message: result.sourceWarning });
       setOpen(false);
       setStep("details");
       setSubject("");
@@ -235,7 +252,7 @@ export function CreateRoadmapDialog() {
   const proceed = async (goal: string) => {
     if (!goal.trim() || !userId || isBuilding) return;
 
-    if (unusedPaidOrder?.id && !billingExempt) {
+    if (unusedPaidOrder?.id && !billingExempt && paidPassFits) {
       await buildRoadmap(unusedPaidOrder.id, goal);
       return;
     }
@@ -251,6 +268,20 @@ export function CreateRoadmapDialog() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!subject.trim() || !userId || isBuilding) return;
+
+    if (!sourceSel.ready) {
+      showTelemetryToast({
+        type: "info",
+        title: sourceSel.mode === "syllabus" ? "Confirm your syllabus first" : "Your files aren't ready yet",
+        message: sourceSel.mode === "syllabus" ? "Read it, check the lines, then press Confirm syllabus." : "Wait for every file to finish reading, or remove the ones that failed.",
+      });
+      return;
+    }
+    // A syllabus or the learner's files already say what to learn: no goal check needed
+    if (sourceSel.mode !== "general") {
+      await proceed(subject);
+      return;
+    }
 
     // A goal like "data" or "physics" is too broad to plan well: ask which part first
     const known = getGoalClarification(subject);
@@ -297,7 +328,7 @@ export function CreateRoadmapDialog() {
         if (!next) setStep("details");
       }}
     >
-      <DialogContent className="sm:max-w-md" role="dialog" aria-modal="true" aria-label="Start a path">
+      <DialogContent className={sourceSel.mode === "general" ? "sm:max-w-md" : "sm:max-w-lg max-h-[92vh] overflow-y-auto"} role="dialog" aria-modal="true" aria-label="Start a path">
         <DialogHeader>
           <DialogTitle>
             {step === "gpay" ? "Unlock roadmap with Google Pay" : step === "clarify" ? "Narrow it down" : "Start a path"}
@@ -315,7 +346,7 @@ export function CreateRoadmapDialog() {
           <div className="mt-4">
             <GPayCheckoutSheet
               purpose="new_roadmap"
-              defaultTier={recommendTierForSchedule(days, hours)}
+              defaultTier={checkoutTier}
               subjectLabel={`${days}-Day ${subject.trim()}`}
               onCancel={() => setStep("details")}
               onPaid={(paid) => {
@@ -421,9 +452,22 @@ export function CreateRoadmapDialog() {
               </div>
             )}
 
+            <SourceModePanel days={days} hours={hours} onChange={onSourcesChange} />
+
             <label className="block">
               <span className="mb-1.5 block font-medium">Subject</span>
-              <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Classical guitar" required autoFocus />
+              <Input
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder={sourceSel.courseTitle || (sourceSel.mode === "materials" ? "What these files are about" : "Classical guitar")}
+                required
+                autoFocus
+              />
+              {sourceSel.courseTitle && !subject.trim() && (
+                <button type="button" onClick={() => setSubject(sourceSel.courseTitle)} className="mt-1 cursor-pointer text-[11px] text-orange-600 underline underline-offset-2 dark:text-orange-400">
+                  Use &ldquo;{sourceSel.courseTitle}&rdquo;
+                </button>
+              )}
             </label>
 
             <div className="grid grid-cols-2 gap-4">
@@ -480,7 +524,7 @@ export function CreateRoadmapDialog() {
                     <Loader2 className="size-4 animate-spin" />
                     Building
                   </>
-                ) : getGoalClarification(subject) ? (
+                ) : sourceSel.mode === "general" && getGoalClarification(subject) ? (
                   <>
                     Next
                     <ArrowRight className="size-4" />
