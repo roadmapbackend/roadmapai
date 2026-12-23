@@ -544,6 +544,67 @@ function TextWithMath({ text }: { text: string }) {
   );
 }
 
+/** Opens the learner's own file at a page, through a 5-minute signed link */
+async function openSourceFile(sourceId: string, page: number | null) {
+  // Opened first, synchronously, so pop-up blockers allow it
+  const win = window.open("", "_blank");
+  try {
+    const res = await fetch(`/api/sources/${encodeURIComponent(sourceId)}/view${page ? `?page=${page}` : ""}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || typeof data.url !== "string" || !data.url.startsWith("https://")) throw new Error(data.error || "Could not open the file.");
+    if (win) {
+      win.opener = null;
+      win.location.href = data.url;
+    } else {
+      window.location.assign(data.url);
+    }
+  } catch (err) {
+    win?.close();
+    alert(err instanceof Error ? err.message : "Could not open the file.");
+  }
+}
+
+function pageLabel(start: number | null, end: number | null) {
+  if (!start) return "";
+  return end && end !== start ? `p. ${start}–${end}` : `p. ${start}`;
+}
+
+/** Where a syllabus or materials lesson comes from, with links into the learner's files */
+function SourceGroundingStrip({ grounding }: { grounding: NonNullable<StructuredLesson["sourceGrounding"]> }) {
+  const isSyllabus = grounding.mode === "syllabus";
+  if (isSyllabus ? !grounding.syllabus.length : !grounding.references.length) return null;
+  return (
+    <div className="rounded-xl border border-border bg-muted/30 px-3.5 py-3 space-y-2">
+      <span className="font-mono text-[10px] uppercase tracking-wider text-orange-600 dark:text-orange-400 block">
+        {isSyllabus ? "From your syllabus" : "From your materials"}
+      </span>
+      <div className="flex flex-wrap gap-1.5">
+        {isSyllabus
+          ? grounding.syllabus.map((item, i) => (
+              <span key={i} className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-[11px] text-foreground">
+                {item.code && <span className="font-mono text-muted-foreground">{item.code}</span>}
+                <span className="truncate">{item.title}</span>
+              </span>
+            ))
+          : grounding.references.map((ref, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => openSourceFile(ref.sourceId, ref.pageStart)}
+                title={ref.heading || ref.title}
+                className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-[11px] text-foreground hover:border-orange-400 hover:text-orange-600 dark:hover:text-orange-400 transition-colors"
+              >
+                <span className="truncate max-w-[16rem]">{ref.title}</span>
+                {ref.pageStart ? <span className="font-mono text-muted-foreground shrink-0">{pageLabel(ref.pageStart, ref.pageEnd)}</span> : null}
+                <ArrowUpRight className="w-3 h-3 shrink-0" />
+              </button>
+            ))}
+      </div>
+      {grounding.beyond && <p className="text-[11px] leading-5 text-muted-foreground italic">{grounding.beyond}</p>}
+    </div>
+  );
+}
+
 function StructuredLessonView({
   lesson,
   skillLevel,
@@ -595,6 +656,8 @@ function StructuredLessonView({
           )}
         </div>
       )}
+
+      {lesson.sourceGrounding && <SourceGroundingStrip grounding={lesson.sourceGrounding} />}
 
       {/* 01 · Advance Organizer & Graph Anchor */}
       <section className="space-y-3">

@@ -8,6 +8,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { isOutdatedLesson } from "@/lib/lesson-quality";
 import { NO_USAGE } from "@/lib/usage";
+import { GROUNDING_SCHEMA, groundingRules, loadGrounding, parseSourceNotes, type Grounding } from "@/lib/sources/grounding";
 import {
   serializeStructuredLesson,
   type LessonConceptGraph,
@@ -689,8 +690,17 @@ export async function POST(req: NextRequest) {
             maxOutputTokens: 8192,
           };
 
+    // Syllabus or materials roadmaps: the topic's syllabus lines or pieces of the learner's files
+    let grounding: Grounding | null = null;
+    if (auth.roadmapId && savedTopicId) {
+      grounding = await loadGrounding(auth.supabase, auth.roadmapId, savedTopicId, `${cleanTitle} ${str(topicDesc, 300)}`).catch((e) => {
+        console.warn("[/api/teach] grounding notice:", e instanceof Error ? e.message : e);
+        return null;
+      });
+    }
+
     // Hosts the learner's own materials link to (filled in materials mode)
-    const linkHosts: string[] = [];
+    const linkHosts: string[] = [...(grounding?.linkHosts ?? [])];
 
     const userPrompt = JSON.stringify({
       domain: cleanDomain,
@@ -701,6 +711,7 @@ export async function POST(req: NextRequest) {
       topic_description: str(topicDesc, 600),
       skill_level: learnerLevel,
       ...(learnerBackground ? { learner_background: dataBlock("learner background", learnerBackground) } : {}),
+      ...(grounding?.promptFields ?? {}),
       deep_dive_guidance: `${DEEP_DIVE_LEVEL_GUIDANCE[deepDiveLevel(learnerLevel)]} Length: ${depthTier.deepDiveTarget}.`,
       study_minutes_budget: minutes,
       daily_hours_commitment: hours,
@@ -712,10 +723,23 @@ export async function POST(req: NextRequest) {
     });
 
     try {
+      const g = grounding;
+      const schema = g
+        ? {
+            ...TEACH_SCHEMA,
+            properties: { ...TEACH_SCHEMA.properties, source_notes: GROUNDING_SCHEMA },
+            required: [...TEACH_SCHEMA.required, "source_notes"],
+          }
+        : TEACH_SCHEMA;
+      const system = g ? `${SYSTEM}\n${groundingRules(g.mode)}\n\n${DATA_BLOCK_RULES}` : `${SYSTEM}\n\n${DATA_BLOCK_RULES}`;
       const { value, usage } = await generateJson(
-        { system: `${SYSTEM}\n\n${DATA_BLOCK_RULES}`, user: userPrompt },
-        TEACH_SCHEMA,
-        validateTeachPayload,
+        { system, user: userPrompt },
+        schema,
+        (raw) => {
+          const payload = validateTeachPayload(raw);
+          if (!payload) return null;
+          return { ...payload, notes: g ? parseSourceNotes(raw, g) : null };
+        },
         {
           deadlineMs: 54000,
           temperature: 0.25,
@@ -725,6 +749,20 @@ export async function POST(req: NextRequest) {
         }
       );
 
+      if (g && value.notes) {
+        value.structured.sourceGrounding = {
+          mode: g.mode,
+          syllabus: g.syllabus,
+          references: value.notes.used.map((r) => ({
+            sourceId: r.sourceId,
+            title: r.sourceTitle,
+            pageStart: r.pageStart,
+            pageEnd: r.pageEnd,
+            heading: r.heading.slice(0, 120),
+          })),
+          beyond: value.notes.beyond,
+        };
+      }
       const content_markdown = serializeStructuredLesson(value.structured, cleanTitle);
       await recordServerTokenUsage(auth.supabase, auth.user.id, usage, "Agent 3: Daily Teacher", auth.roadmapId);
       const lesson = {
@@ -734,6 +772,8 @@ export async function POST(req: NextRequest) {
         // Links only to trusted sites or the learner's own materials; anything else keeps its title but loses the link
         citations: value.citations.map((c) => ({ ...c, url: safeLink(c.url, linkHosts) ?? "" })),
         recommended_courses: value.recommended_courses.map((c) => ({ ...c, url: safeLink(c.url, linkHosts) ?? "" })),
+        // Which pieces of the learner's files this lesson used (column exists only with the sources migration)
+        ...(g && value.notes ? { grounding: value.notes.used.map((r) => ({ chunk_id: r.chunkId, source_id: r.sourceId, page_start: r.pageStart })) } : {}),
       };
 
       // Saved here (under the user's RLS) so a waiting request, or the next visit, reuses it

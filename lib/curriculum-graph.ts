@@ -111,9 +111,22 @@ export interface LessonDeepDive {
   sections: Array<{ heading: string; body: string }>;
 }
 
+/** What a lesson was taught from, when its roadmap follows a syllabus or the learner's own materials */
+export interface LessonSourceGrounding {
+  mode: "syllabus" | "materials";
+  /** Syllabus lines the topic covers */
+  syllabus: Array<{ code: string; title: string }>;
+  /** Pieces of the learner's files the lesson drew on (open the file at that page) */
+  references: Array<{ sourceId: string; title: string; pageStart: number | null; pageEnd: number | null; heading: string }>;
+  /** What the lesson added beyond the syllabus or materials, in one sentence */
+  beyond: string;
+}
+
 /** Structured cognitive-science lesson delivered by Agent 3 */
 export interface StructuredLesson {
   version: 2;
+  /** Present only for syllabus and materials roadmaps */
+  sourceGrounding?: LessonSourceGrounding;
   /** Prose deep dive shown after the cards (absent in lessons generated before it existed) */
   deepDive?: LessonDeepDive;
   /** Module 1: Graph anchor & advance organizer */
