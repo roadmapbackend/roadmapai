@@ -5,13 +5,17 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { TokenUsage } from "@/lib/usage";
+import type { RoadmapTier } from "@/lib/billing/tiers";
+import { materialPlanItems, syllabusPlanItems, type PlanItem, type SyllabusRow } from "./planning";
 import {
   ACCOUNT_STORAGE_BYTES,
   MAX_PAGES_PER_FILE,
   MAX_SOURCE_RETRIES,
   MAX_SYLLABUS_IMAGES,
   MAX_SYLLABUS_PAGES,
+  SOURCE_TIER_LIMITS,
   UNATTACHED_SOURCE_TTL_MS,
+  type SourceMode,
   type SourceInputType,
   type SourceKind,
 } from "./limits";
@@ -416,3 +420,90 @@ export async function saveSyllabusItems(
   }
   return rows;
 }
+
+// ---------- Roadmaps built from sources ----------
+
+
+export interface RoadmapSourcesError {
+  status: number;
+  code: string;
+  error: string;
+}
+
+export interface RoadmapSources {
+  mode: Exclude<SourceMode, "general">;
+  sources: SourceRow[];
+  items: PlanItem[];
+}
+
+/**
+ * Checks the files chosen for a new roadmap (owned, not in another roadmap, read, right kind, within the tier)
+ * and builds the planner's items. Used by both planning and provisioning, so neither trusts the browser.
+ */
+export async function loadRoadmapSources(
+  admin: SupabaseClient,
+  userId: string,
+  mode: SourceMode,
+  rawIds: unknown,
+  tier: RoadmapTier
+): Promise<RoadmapSources | RoadmapSourcesError | null> {
+  if (mode === "general") return null;
+  const ids = Array.isArray(rawIds) ? rawIds.filter(isUuid) : [];
+  if (!ids.length || ids.length !== (rawIds as unknown[]).length || new Set(ids).size !== ids.length || ids.length > 10) {
+    return { status: 400, code: "SOURCES_INVALID", error: "Choose the files for this roadmap again." };
+  }
+  const { data } = await admin.from("learning_sources").select(SOURCE_COLUMNS).eq("user_id", userId).in("id", ids);
+  const rows = (data ?? []) as SourceRow[];
+  if (rows.length !== ids.length) return { status: 404, code: "SOURCES_INVALID", error: "Some of your files were not found. Upload them again." };
+  const sources = ids.map((id) => rows.find((r) => r.id === id)!);
+  const wantKind = mode === "syllabus" ? "syllabus" : "material";
+  for (const s of sources) {
+    if (s.kind !== wantKind) return { status: 400, code: "SOURCES_INVALID", error: "These files don't match the chosen mode." };
+    if (s.roadmap_id) return { status: 409, code: "SOURCES_IN_USE", error: `"${s.title}" already belongs to another roadmap.` };
+    if (s.status !== "ready") return { status: 409, code: "SOURCES_NOT_READY", error: `"${s.title}" is not ready yet.` };
+  }
+
+  if (mode === "syllabus") {
+    const { data: itemRows } = await admin
+      .from("syllabus_items")
+      .select("id, source_id, parent_id, ordinal, code, title, details, weight")
+      .eq("user_id", userId)
+      .in("source_id", ids)
+      .order("ordinal", { ascending: true })
+      .limit(400);
+    const ordered = ids.flatMap((id) => (itemRows ?? []).filter((r) => r.source_id === id)) as SyllabusRow[];
+    if (!ordered.length) return { status: 400, code: "SYLLABUS_NOT_CONFIRMED", error: "Review and confirm your syllabus first." };
+    return { mode, sources, items: syllabusPlanItems(ordered) };
+  }
+
+  const limits = SOURCE_TIER_LIMITS[tier];
+  if (!limits.materials) {
+    return { status: 402, code: "MATERIALS_NEED_TIER", error: "Learning from your own materials needs a Sprint, Mastery or Deep Dive roadmap." };
+  }
+  if (sources.length > limits.maxFiles) {
+    return { status: 402, code: "MATERIALS_OVER_TIER", error: `This tier takes up to ${limits.maxFiles} files. Remove some, or choose a bigger tier.` };
+  }
+  const pages = sources.reduce((n, s) => n + s.page_count, 0);
+  if (pages > limits.maxPages) {
+    return { status: 402, code: "MATERIALS_OVER_TIER", error: `These files have ${pages} pages; this tier covers up to ${limits.maxPages}. Choose a bigger tier or fewer files.` };
+  }
+  const { data: chunkRows } = await admin
+    .from("source_chunks")
+    .select("id, source_id, ordinal")
+    .eq("user_id", userId)
+    .in("source_id", ids)
+    .eq("flagged", false)
+    .order("ordinal", { ascending: true })
+    .limit(20000);
+  const idByKey = new Map((chunkRows ?? []).map((c) => [`${c.source_id}:${c.ordinal}`, String(c.id)]));
+  const outline = sources.flatMap((s) =>
+    (Array.isArray(s.outline) ? s.outline : []).flatMap((o) => {
+      const id = idByKey.get(`${s.id}:${String(o.ref).slice(1)}`);
+      return id ? [{ id, sourceTitle: s.title, heading: o.heading, gist: o.gist, pages: o.pages, tokens: o.tokens }] : [];
+    })
+  );
+  if (!outline.length) return { status: 422, code: "SOURCES_EMPTY", error: "No readable text was found in these files." };
+  return { mode, sources, items: materialPlanItems(outline) };
+}
+
+export const isSourcesError = (v: unknown): v is RoadmapSourcesError => Boolean(v && typeof v === "object" && "code" in v && "status" in v);

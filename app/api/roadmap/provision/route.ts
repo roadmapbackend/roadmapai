@@ -5,6 +5,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { checkSameOrigin } from "@/lib/billing/razorpay";
 import { assertSafeUserContent, ContentPolicyError } from "@/lib/security/safety";
 import { resolveRoadmapCreationEntitlement } from "@/lib/server-auth";
+import { isSourceMode, SOURCE_TIER_LIMITS, type SourceMode } from "@/lib/sources/limits";
+import { isSourcesError, loadRoadmapSources, type RoadmapSources } from "@/lib/sources/server";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,6 +33,8 @@ export async function POST(req: NextRequest) {
     metadata?: Record<string, unknown>;
     orderId?: string | null;
     initialTokensUsed?: number;
+    sourceMode?: string;
+    sourceIds?: unknown;
   };
   try {
     body = cleanDeep(await req.json()) as typeof body;
@@ -65,6 +69,16 @@ export async function POST(req: NextRequest) {
 
   const admin = createAdminClient();
   const writer = admin ?? supabase;
+
+  // Files behind a syllabus or materials roadmap: checked before any free slot or order is used
+  const sourceMode: SourceMode = isSourceMode(body.sourceMode) ? body.sourceMode : "general";
+  let sources: RoadmapSources | null = null;
+  if (sourceMode !== "general") {
+    if (!admin) return NextResponse.json({ error: "File-based roadmaps are not available right now." }, { status: 503 });
+    const loaded = await loadRoadmapSources(admin, user.id, sourceMode, body.sourceIds, ent.entitlement.tier);
+    if (isSourcesError(loaded)) return NextResponse.json({ error: loaded.error, code: loaded.code }, { status: loaded.status });
+    sources = loaded;
+  }
 
   if (ent.entitlement.isFreeTrial) {
     if (admin) {
@@ -107,12 +121,15 @@ export async function POST(req: NextRequest) {
     tokens_used: initialTokensUsed,
     is_free_trial: ent.entitlement.isFreeTrial,
     order_id: ent.entitlement.orderId,
+    // Only sent when needed, so ordinary roadmaps keep working before the sources migration is applied
+    ...(sourceMode !== "general" ? { source_mode: sourceMode } : {}),
   };
 
   let inserted = await writer.from("roadmaps").insert(insertPayload).select().single();
 
   // Compatibility fallback if 20261201180000_gpay_roadmap_orders.sql hasn't been pasted yet
-  if (inserted.error && /column .* of relation "roadmaps" does not exist/i.test(inserted.error.message)) {
+  // (never for file-based roadmaps: those need the newer columns)
+  if (!sources && inserted.error && /column .* of relation "roadmaps" does not exist/i.test(inserted.error.message)) {
     inserted = await writer
       .from("roadmaps")
       .insert({
@@ -150,5 +167,47 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ roadmap: inserted.data });
+  let sourceWarning: string | null = null;
+  if (admin && sources) {
+    sourceWarning = await attachSources(admin, user.id, String(inserted.data.id), sources, ent.entitlement.tier);
+  }
+
+  return NextResponse.json({ roadmap: inserted.data, sourceWarning });
+}
+
+/** Moves the files into the roadmap and trims scanned pages to what the tier pays for */
+async function attachSources(
+  admin: NonNullable<ReturnType<typeof createAdminClient>>,
+  userId: string,
+  roadmapId: string,
+  sources: RoadmapSources,
+  tier: keyof typeof SOURCE_TIER_LIMITS
+): Promise<string | null> {
+  const ids = sources.sources.map((s) => s.id);
+  const { data: attached } = await admin
+    .from("learning_sources")
+    .update({ roadmap_id: roadmapId, updated_at: new Date().toISOString() })
+    .eq("user_id", userId)
+    .in("id", ids)
+    .is("roadmap_id", null)
+    .select("id");
+  let warning: string | null = (attached?.length ?? 0) < ids.length ? "Some files could not be added to this roadmap." : null;
+
+  if (sources.mode === "materials") {
+    let allowance = SOURCE_TIER_LIMITS[tier].visionPages;
+    for (const s of sources.sources) {
+      if (!s.vision_pages.length) continue;
+      const keep = s.vision_pages.slice(0, Math.max(0, allowance));
+      allowance -= keep.length;
+      if (keep.length < s.vision_pages.length) {
+        warning = "Some scanned pages are beyond what this tier reads, and were skipped.";
+        await admin
+          .from("learning_sources")
+          .update({ vision_pages: keep, notes: [...s.notes, `${s.vision_pages.length - keep.length} scanned pages were skipped (tier limit).`].slice(0, 12) })
+          .eq("id", s.id)
+          .eq("user_id", userId);
+      }
+    }
+  }
+  return warning;
 }

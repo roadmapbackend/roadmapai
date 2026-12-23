@@ -4,6 +4,19 @@ import { generateJson } from "@/lib/gemini";
 import { requireAuthAndQuota, recordServerTokenUsage } from "@/lib/server-auth";
 import { assertSafeUserContent, ContentPolicyError } from "@/lib/security/safety";
 import { NO_USAGE, addUsage, type TokenUsage } from "@/lib/usage";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { isSourceMode, type SourceMode } from "@/lib/sources/limits";
+import { isSourcesError, loadRoadmapSources, type RoadmapSources } from "@/lib/sources/server";
+import {
+  allocateToWindows,
+  assignMissing,
+  cleanRefs,
+  fallbackPlanFromItems,
+  missingRefs,
+  modeRules,
+  windowItemsBlock,
+  type PlanItem,
+} from "@/lib/sources/planning";
 import {
   sanitizeConceptGraph,
   type ConceptNodeType,
@@ -25,6 +38,10 @@ interface PlannedTopic {
   estimated_minutes: number;
   concept_type: ConceptNodeType;
   key_takeaway: string;
+  /** Syllabus lines or material pieces this topic teaches (prompt refs, then database ids) */
+  refs?: string[];
+  syllabus_item_ids?: string[];
+  source_chunk_ids?: string[];
 }
 
 interface PlannedDay {
@@ -114,6 +131,16 @@ const PLAN_SCHEMA = {
   required: ["goal_interpretation", "days", "edges", "spaced_checkpoints"],
 };
 
+/** The plan schema, with a refs list on every topic when planning from a syllabus or materials */
+function planSchema(withRefs: boolean): object {
+  if (!withRefs) return PLAN_SCHEMA;
+  const schema = JSON.parse(JSON.stringify(PLAN_SCHEMA));
+  const topic = schema.properties.days.items.properties.topics.items;
+  topic.properties.refs = { type: "ARRAY", items: { type: "STRING" } };
+  topic.required.push("refs");
+  return schema;
+}
+
 const cleanStr = (v: unknown, max = 300) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
 function recommendedTopicsPerDay(dailyHours: number): { min: number; max: number } {
@@ -129,7 +156,8 @@ function validatePlanChunk(
   startDay: number,
   endDay: number,
   dailyHours: number,
-  existingKeys: Set<string>
+  existingKeys: Set<string>,
+  refs: { allowed: Set<string>; max: number } | null = null
 ): PlanResponse | null {
   const v = (raw ?? {}) as Record<string, unknown>;
   const expectedCount = endDay - startDay + 1;
@@ -170,6 +198,7 @@ function validatePlanChunk(
         estimated_minutes: est,
         concept_type: cType,
         key_takeaway: cleanStr(t.key_takeaway, 220) || cleanStr(t.description, 160),
+        ...(refs ? { refs: cleanRefs(t.refs, refs.allowed, refs.max) } : {}),
       };
     });
 
@@ -254,6 +283,7 @@ export async function POST(req: NextRequest) {
   const skillLevel = cleanStr(body.skillLevel, 40) || "intermediate";
   const priorKnowledge = cleanStr(body.priorKnowledge, 600);
   const orderId = typeof body.orderId === "string" ? body.orderId.trim() : null;
+  const sourceMode: SourceMode = isSourceMode(body.sourceMode) ? body.sourceMode : "general";
 
   if (!domain) {
     return NextResponse.json({ error: "Subject is required." }, { status: 400 });
@@ -276,9 +306,24 @@ export async function POST(req: NextRequest) {
   });
   if (!auth.ok) return auth.response;
 
+  // Syllabus or materials: check the files and build the planner's items before spending anything
+  let sources: RoadmapSources | null = null;
+  if (sourceMode !== "general") {
+    const admin = createAdminClient();
+    if (!admin) return NextResponse.json({ error: "File-based roadmaps are not available right now." }, { status: 503 });
+    const loaded = await loadRoadmapSources(admin, auth.user.id, sourceMode, body.sourceIds, auth.entitlement?.tier ?? "free_trial");
+    if (isSourcesError(loaded)) return NextResponse.json({ error: loaded.error, code: loaded.code }, { status: loaded.status });
+    sources = loaded;
+  }
+
   const topicRange = recommendedTopicsPerDay(dailyHours);
   const chunkSize = totalDays > 30 ? 15 : 10;
   const planStarted = Date.now();
+  const windows: { start: number; end: number }[] = [];
+  for (let d = 1; d <= totalDays; d += chunkSize) windows.push({ start: d, end: Math.min(totalDays, d + chunkSize - 1) });
+  const windowItems: PlanItem[][] = sources ? allocateToWindows(sources.items, windows) : windows.map(() => []);
+  const maxRefs = sources?.mode === "syllabus" ? 4 : 6;
+  const systemPrompt = sources ? `${SYSTEM}\n\n${modeRules(sources.mode)}\n\n${DATA_BLOCK_RULES}` : `${SYSTEM}\n\n${DATA_BLOCK_RULES}`;
 
   const allDays: PlannedDay[] = [];
   const allEdges: PlannedEdge[] = [];
@@ -288,9 +333,11 @@ export async function POST(req: NextRequest) {
   let goalInterpretation = "";
 
   try {
-    for (let startDay = 1; startDay <= totalDays; startDay += chunkSize) {
-      const endDay = Math.min(totalDays, startDay + chunkSize - 1);
+    for (let w = 0; w < windows.length; w++) {
+      const { start: startDay, end: endDay } = windows[w];
       const count = endDay - startDay + 1;
+      const items = windowItems[w];
+      const refSpec = sources ? { allowed: new Set(items.map((i) => i.ref)), max: maxRefs } : null;
       const priorSummary = allDays
         .slice(-12)
         .map((d) => ({
@@ -312,16 +359,20 @@ export async function POST(req: NextRequest) {
         ...(priorKnowledge ? { prior_knowledge_and_goals: dataBlock("learner background", priorKnowledge) } : {}),
         ...(goalInterpretation ? { goal_interpretation: goalInterpretation } : {}),
         ...(priorSummary.length > 0 ? { prior_topics_summary: priorSummary } : {}),
-        instructions: `Generate EXACTLY ${count} days covering Day ${startDay} through Day ${endDay} of this ${totalDays}-day roadmap for "${domain}". Ensure each day has ${topicRange.min}-${topicRange.max} topics whose estimated_minutes sum to ~${Math.round(dailyHours * 60)} minutes, with typed cross-day DAG edges.`,
+        ...(sources ? { [sources.mode === "syllabus" ? "syllabus_for_these_days" : "materials_for_these_days"]: windowItemsBlock(sources.mode, items) } : {}),
+        instructions:
+          `Generate EXACTLY ${count} days covering Day ${startDay} through Day ${endDay} of this ${totalDays}-day roadmap for "${domain}". Ensure each day has ${topicRange.min}-${topicRange.max} topics whose estimated_minutes sum to ~${Math.round(dailyHours * 60)} minutes, with typed cross-day DAG edges.` +
+          (sources ? ` Every listed ${sources.mode === "syllabus" ? "syllabus line" : "piece"} must appear in some topic's refs.` : ""),
       });
 
       const budgetLeft = PLAN_BUDGET_MS - (Date.now() - planStarted);
       if (budgetLeft < 8000) throw new Error("Planning ran out of time before the last days");
 
-      const { value, usage } = await generateJson(
-        { system: `${SYSTEM}\n\n${DATA_BLOCK_RULES}`, user: userPrompt },
-        PLAN_SCHEMA,
-        (raw) => validatePlanChunk(raw, startDay, endDay, dailyHours, knownKeys),
+      const schema = planSchema(Boolean(sources));
+      const first = await generateJson(
+        { system: systemPrompt, user: userPrompt },
+        schema,
+        (raw) => validatePlanChunk(raw, startDay, endDay, dailyHours, knownKeys, refSpec),
         {
           deadlineMs: Math.min(count > 8 ? 35000 : 25000, budgetLeft),
           temperature: 0.35,
@@ -330,8 +381,45 @@ export async function POST(req: NextRequest) {
           userId: auth.user.id,
         }
       );
+      let value = first.value;
+      totalUsage = addUsage(totalUsage, first.usage);
 
-      totalUsage = addUsage(totalUsage, usage);
+      if (sources) {
+        // Coverage: every syllabus line (or piece) offered for these days must be taught
+        const required = items.filter((i) => i.required).length;
+        let topics = value.days.flatMap((d) => d.topics).map((t) => ({ title: t.title, description: t.description, refs: t.refs ?? [] }));
+        let missing = missingRefs(topics, items);
+        const retryLeft = PLAN_BUDGET_MS - (Date.now() - planStarted);
+        if (missing.length > Math.max(2, required * 0.2) && retryLeft > 20000) {
+          const missingLines = items.filter((i) => missing.includes(i.ref)).map((i) => i.line).join("\n");
+          try {
+            const retry = await generateJson(
+              {
+                system: systemPrompt,
+                user: `${userPrompt}\n\nYour previous plan for these days left out these lines; plan the days again so every one of them is in some topic's refs:\n${dataBlock("missed lines", missingLines)}`,
+              },
+              schema,
+              (raw) => validatePlanChunk(raw, startDay, endDay, dailyHours, knownKeys, refSpec),
+              { deadlineMs: Math.min(30000, retryLeft - 5000), temperature: 0.2, maxOutputTokens: 8192, task: "roadmap_plan", userId: auth.user.id }
+            );
+            totalUsage = addUsage(totalUsage, retry.usage);
+            const retryTopics = retry.value.days.flatMap((d) => d.topics).map((t) => ({ title: t.title, description: t.description, refs: t.refs ?? [] }));
+            const retryMissing = missingRefs(retryTopics, items);
+            if (retryMissing.length < missing.length) {
+              value = retry.value;
+              topics = retryTopics;
+              missing = retryMissing;
+            }
+          } catch (retryErr) {
+            console.warn("[/api/roadmap/plan] coverage retry failed:", retryErr instanceof Error ? retryErr.message : retryErr);
+          }
+        }
+        // Whatever is still missing goes to the best-matching topic (the same objects as in value.days)
+        const flat = value.days.flatMap((d) => d.topics);
+        flat.forEach((t, i) => (t.refs = topics[i]?.refs ?? t.refs ?? []));
+        assignMissing(flat as Array<PlannedTopic & { refs: string[] }>, items, missing);
+      }
+
       if (!goalInterpretation) goalInterpretation = value.goal_interpretation;
       value.days.forEach((d) => {
         allDays.push(d);
@@ -340,6 +428,8 @@ export async function POST(req: NextRequest) {
       allEdges.push(...value.edges);
       allCheckpoints.push(...value.spaced_checkpoints);
     }
+
+    if (sources) attachSourceIds(allDays, sources);
 
     const nodeOrder: string[] = [];
     const nodeMeta: Record<string, RoadmapConceptMeta> = {};
@@ -372,6 +462,7 @@ export async function POST(req: NextRequest) {
       conceptGraph,
       usage: totalUsage,
       entitlement: auth.entitlement ?? null,
+      sourceMode,
       source: "ai_dag",
     });
   } catch (err) {
@@ -379,6 +470,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: 400 });
     }
     console.warn("[/api/roadmap/plan] AI DAG fallback notice:", err instanceof Error ? err.message : err);
+    if (sources) {
+      // No AI: build the days straight from the syllabus or materials, in order
+      const days = fallbackDays(sources, totalDays, dailyHours);
+      await recordServerTokenUsage(auth.supabase, auth.user.id, totalUsage, "Agent 1+2: Curriculum DAG Planner");
+      return NextResponse.json({
+        days,
+        goalInterpretation: "",
+        conceptGraph: null,
+        usage: totalUsage,
+        entitlement: auth.entitlement ?? null,
+        sourceMode,
+        source: "items_fallback",
+      });
+    }
     return NextResponse.json({
       days: [],
       conceptGraph: null,
@@ -386,4 +491,44 @@ export async function POST(req: NextRequest) {
       source: "fallback",
     });
   }
+}
+
+/** Turns prompt refs into database ids on every topic */
+function attachSourceIds(days: PlannedDay[], sources: RoadmapSources) {
+  const idsByRef = new Map(sources.items.map((i) => [i.ref, i.ids]));
+  for (const day of days) {
+    for (const t of day.topics) {
+      const ids = [...new Set((t.refs ?? []).flatMap((r) => idsByRef.get(r) ?? []))].slice(0, 24);
+      if (sources.mode === "syllabus") t.syllabus_item_ids = ids;
+      else t.source_chunk_ids = ids;
+      delete t.refs;
+    }
+  }
+}
+
+function fallbackDays(sources: RoadmapSources, totalDays: number, dailyHours: number): PlannedDay[] {
+  const perDay = recommendedTopicsPerDay(dailyHours).max;
+  const plan = fallbackPlanFromItems(sources.items, totalDays, perDay);
+  const days: PlannedDay[] = plan.map((topics, i) => {
+    const dayNum = i + 1;
+    const minutes = Math.max(10, Math.round((dailyHours * 60) / Math.max(1, topics.length)));
+    return {
+      day_number: dayNum,
+      title: topics[0]?.title ? `Day ${dayNum}: ${topics[0].title}`.slice(0, 160) : `Day ${dayNum}`,
+      description: topics.map((t) => t.title).join("; ").slice(0, 450),
+      learning_objectives: topics.map((t) => t.title.slice(0, 180)).slice(0, 4),
+      topics: topics.map((t, j) => ({
+        topic_number: j + 1,
+        topic_key: `d${dayNum}-t${j + 1}`,
+        title: t.title,
+        description: t.description,
+        estimated_minutes: minutes,
+        concept_type: j === 0 ? "mental_model" : "mechanic",
+        key_takeaway: t.title.slice(0, 220),
+        refs: t.refs,
+      })),
+    };
+  });
+  attachSourceIds(days, sources);
+  return days;
 }

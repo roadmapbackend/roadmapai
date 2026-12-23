@@ -925,9 +925,12 @@ export async function saveRoadmapToSupabase(
   dailyHours: number,
   skillLevel: string = "intermediate",
   priorKnowledge: string = "",
-  orderId: string | null = null
+  orderId: string | null = null,
+  sources: { mode: "general" | "syllabus" | "materials"; ids: string[] } = { mode: "general", ids: [] }
 ) {
   let planUsage = NO_USAGE;
+  const fromSources = sources.mode !== "general" && sources.ids.length > 0;
+  const sourceFields = fromSources ? { sourceMode: sources.mode, sourceIds: sources.ids } : {};
 
   const supabase = createClient();
   const archetype = classifyDomain(domain);
@@ -946,6 +949,8 @@ export async function saveRoadmapToSupabase(
       estimated_minutes: number;
       concept_type?: ConceptNodeType;
       key_takeaway?: string;
+      syllabus_item_ids?: string[];
+      source_chunk_ids?: string[];
     }>;
   }> = [];
   let plannedGraph: RoadmapConceptGraph | null = null;
@@ -956,7 +961,7 @@ export async function saveRoadmapToSupabase(
       const planRes = await fetch("/api/roadmap/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ domain, totalDays, dailyHours, skillLevel, priorKnowledge, orderId }),
+        body: JSON.stringify({ domain, totalDays, dailyHours, skillLevel, priorKnowledge, orderId, ...sourceFields }),
       });
       if (planRes.status === 400) {
         const errData = await planRes.json().catch(() => ({}));
@@ -967,6 +972,12 @@ export async function saveRoadmapToSupabase(
           policyErr.name = "ContentPolicyViolationError";
           throw policyErr;
         }
+      }
+      if (fromSources && !planRes.ok && planRes.status !== 402 && planRes.status !== 429) {
+        const errData = await planRes.json().catch(() => ({}));
+        const sourceErr = new Error(errData.error || "Your files could not be used. Check them and try again.");
+        sourceErr.name = "SourcesError";
+        throw sourceErr;
       }
       if (planRes.status === 402 || planRes.status === 429) {
         const errData = await planRes.json().catch(() => ({}));
@@ -988,8 +999,14 @@ export async function saveRoadmapToSupabase(
     } catch (err) {
       if (err instanceof TokenQuotaExceededError) throw err;
       if (err instanceof Error && err.name === "ContentPolicyViolationError") throw err;
+      if (err instanceof Error && err.name === "SourcesError") throw err;
       console.debug("AI DAG planner notice (falling back to structured pipeline):", err);
     }
+  }
+
+  // A roadmap from a syllabus or materials is never built from the generic templates
+  if (fromSources && plannedDays.length === 0) {
+    throw new Error("Planning from your files didn't work just now. Please try again in a minute.");
   }
 
   // 2. Provision roadmap server-side (claims free first roadmap slot or redeems verified GPay order)
@@ -1003,6 +1020,7 @@ export async function saveRoadmapToSupabase(
   };
 
   let roadmap: any = null;
+  let sourceWarning: string | null = null;
   if (typeof window !== "undefined") {
     const provRes = await fetch("/api/roadmap/provision", {
       method: "POST",
@@ -1015,6 +1033,7 @@ export async function saveRoadmapToSupabase(
         metadata: metadataPayload,
         orderId,
         initialTokensUsed: totalTokens(planUsage),
+        ...sourceFields,
       }),
     });
     const provData = await provRes.json().catch(() => ({}));
@@ -1029,6 +1048,7 @@ export async function saveRoadmapToSupabase(
       throw new Error(provData.error || "Failed to provision roadmap.");
     }
     roadmap = provData.roadmap;
+    if (typeof provData.sourceWarning === "string") sourceWarning = provData.sourceWarning;
   } else {
     const { data, error: rErr } = await supabase
       .from("roadmaps")
@@ -1083,6 +1103,8 @@ export async function saveRoadmapToSupabase(
     estimated_minutes: number;
     status: string;
     _topicKey: string;
+    syllabus_item_ids?: string[];
+    source_chunk_ids?: string[];
   }> = [];
 
   if (plannedDays.length > 0 && plannedDays.every((d) => Array.isArray(d.topics) && d.topics.length > 0)) {
@@ -1098,6 +1120,9 @@ export async function saveRoadmapToSupabase(
           estimated_minutes: t.estimated_minutes,
           status: day.day_number === 1 && t.topic_number === 1 ? "in_progress" : "not_started",
           _topicKey: t.topic_key,
+          // Which syllabus lines / pieces of the learner's files the topic teaches (checked again when teaching)
+          ...(fromSources && Array.isArray(t.syllabus_item_ids) ? { syllabus_item_ids: t.syllabus_item_ids } : {}),
+          ...(fromSources && Array.isArray(t.source_chunk_ids) ? { source_chunk_ids: t.source_chunk_ids } : {}),
         });
       }
     }
@@ -1242,6 +1267,7 @@ export async function saveRoadmapToSupabase(
     roadmap,
     days: resolvedDays,
     conceptGraph: finalGraph,
+    sourceWarning,
   };
 }
 
