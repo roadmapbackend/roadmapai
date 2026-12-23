@@ -27,8 +27,12 @@ CREATE TABLE IF NOT EXISTS public.learning_sources (
     extracted_tokens INTEGER NOT NULL DEFAULT 0,
     ai_tokens_spent INTEGER NOT NULL DEFAULT 0,
     flagged_count INTEGER NOT NULL DEFAULT 0,
-    -- Compact outline for the planner: [{ref, heading, first}]
+    -- Compact outline for the planner: [{ref, heading, gist, pages, tokens}]
     outline JSONB NOT NULL DEFAULT '[]'::jsonb,
+    -- Scanned pages (or the photo) still to be read by the AI
+    vision_pages INTEGER[] NOT NULL DEFAULT '{}',
+    -- Plain-language notes for the learner ("3 hidden slides were skipped")
+    notes JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

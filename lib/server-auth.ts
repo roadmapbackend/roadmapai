@@ -9,7 +9,16 @@ import { FREE_ROADMAP_MAX_DAYS, FREE_ROADMAP_TOKEN_BUDGET, ROADMAP_TIERS, type R
 import { totalTokens, type TokenUsage } from "@/lib/usage";
 
 type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
-type AiEventType = "roadmap_plan" | "teach" | "structure" | "socratic" | "goal_check";
+export type AiEventType =
+  | "roadmap_plan"
+  | "teach"
+  | "structure"
+  | "socratic"
+  | "goal_check"
+  | "source_upload"
+  | "source_process"
+  | "syllabus_parse"
+  | "source_view";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -19,6 +28,11 @@ const RATE_LIMITS: Record<AiEventType, { userLimit: number; ipLimit: number; win
   structure: { userLimit: 20, ipLimit: 40, windowMs: 60 * 1000 },
   socratic: { userLimit: 24, ipLimit: 48, windowMs: 60 * 1000 },
   goal_check: { userLimit: 12, ipLimit: 30, windowMs: 10 * 60 * 1000 },
+  // Learner's own files: creating uploads, reading them step by step, structuring a syllabus, opening a file
+  source_upload: { userLimit: 30, ipLimit: 60, windowMs: 60 * 60 * 1000 },
+  source_process: { userLimit: 120, ipLimit: 240, windowMs: 10 * 60 * 1000 },
+  syllabus_parse: { userLimit: 6, ipLimit: 15, windowMs: 60 * 60 * 1000 },
+  source_view: { userLimit: 60, ipLimit: 120, windowMs: 10 * 60 * 1000 },
 };
 
 export interface RoadmapEntitlement {

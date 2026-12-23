@@ -67,7 +67,7 @@ export function chunkBlocks(blocks: ExtractedBlock[], startOrdinal = 0): SourceC
       content,
       tokenEstimate: estimateTokens(content),
       flagged: Boolean(reason),
-      flagReason: reason ? reason.slice(0, 200) : null,
+      flagReason: reason ? reason.slice(0, 120) : null,
     });
     draft = null;
   };

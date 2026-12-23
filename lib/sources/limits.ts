@@ -77,6 +77,22 @@ export function storageExtension(type: SourceInputType, fileName: string): strin
   return type;
 }
 
+const MIME_BY_EXTENSION: Record<string, string> = {
+  pdf: "application/pdf",
+  pptx: FILE_RULES.pptx.mimeTypes[0],
+  docx: FILE_RULES.docx.mimeTypes[0],
+  txt: "text/plain",
+  md: "text/markdown",
+  jpg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+};
+
+/** Content type stored with a file, from its storage extension */
+export function mimeForExtension(ext: string): string {
+  return MIME_BY_EXTENSION[ext] ?? "application/octet-stream";
+}
+
 /** Type a file claims to be from its name and browser-reported MIME type (checked again from its bytes later) */
 export function claimedType(fileName: string, mimeType: string): SourceInputType | null {
   const ext = fileName.toLowerCase().split(".").pop() ?? "";
