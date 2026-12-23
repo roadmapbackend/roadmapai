@@ -43,8 +43,12 @@ function statusText(s: SourceView): string {
   if (s.status === "failed") return s.error || "Could not be read";
   if (s.status === "pending") return "Uploading…";
   if (s.status === "extracting") return s.pendingVision ? `Reading scanned pages… (${s.pendingVision} left)` : "Reading…";
-  const pages = s.pageCount ? `${s.pageCount} ${s.inputType === "pptx" ? "slides" : "pages"}` : "";
-  const later = s.kind === "material" && s.pendingVision ? ` · ${s.pendingVision} scanned pages read after you start` : "";
+  const unit = s.inputType === "pptx" ? "slide" : "page";
+  const pages = s.pageCount ? `${s.pageCount} ${unit}${s.pageCount === 1 ? "" : "s"}` : "";
+  const later =
+    s.kind === "material" && s.pendingVision
+      ? ` · ${s.pendingVision} scanned page${s.pendingVision === 1 ? "" : "s"} read after you start`
+      : "";
   return `${pages}${later}` || "Ready";
 }
 
@@ -77,9 +81,11 @@ export function SourceModePanel({
   const upsert = (list: SourceView[], s: SourceView) => (list.some((x) => x.id === s.id) ? list.map((x) => (x.id === s.id ? s : x)) : [...list, s]);
 
   const minTier = useMemo<PaidRoadmapTier | null>(() => {
-    if (mode !== "materials" || !materials.length) return null;
-    const pages = materials.reduce((n, s) => n + s.pageCount, 0);
-    const fit = ORDERED_PAID_TIERS.find((t) => SOURCE_TIER_LIMITS[t.id].maxFiles >= materials.length && SOURCE_TIER_LIMITS[t.id].maxPages >= pages);
+    // Files that failed to read don't count: they can't be used and must be removed before starting
+    const usable = materials.filter((s) => s.status !== "failed");
+    if (mode !== "materials" || !usable.length) return null;
+    const pages = usable.reduce((n, s) => n + s.pageCount, 0);
+    const fit = ORDERED_PAID_TIERS.find((t) => SOURCE_TIER_LIMITS[t.id].maxFiles >= usable.length && SOURCE_TIER_LIMITS[t.id].maxPages >= pages);
     return fit?.id ?? "deep";
   }, [mode, materials]);
 
@@ -412,7 +418,12 @@ export function SourceModePanel({
             {minTier && (
               <>
                 {" "}
-                {materials.reduce((n, s) => n + s.pageCount, 0)} pages in {materials.length} file{materials.length === 1 ? "" : "s"}: needs at least the{" "}
+                {(() => {
+                  const usable = materials.filter((s) => s.status !== "failed");
+                  const pages = usable.reduce((n, s) => n + s.pageCount, 0);
+                  return `${pages} page${pages === 1 ? "" : "s"} in ${usable.length} file${usable.length === 1 ? "" : "s"}`;
+                })()}
+                : needs at least the{" "}
                 <span className="font-semibold text-foreground">{ORDERED_PAID_TIERS.find((t) => t.id === minTier)?.name}</span> tier.
               </>
             )}
