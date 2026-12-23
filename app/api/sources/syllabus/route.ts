@@ -28,7 +28,8 @@ async function loadSyllabusSources(admin: SourceAdmin, userId: string, ids: unkn
     const s = await getOwnedSource(admin, userId, id);
     if (!s || s.kind !== "syllabus") return "Syllabus file not found.";
     if (s.roadmap_id) return "This syllabus is already part of a roadmap.";
-    if (s.status !== "ready" || s.vision_pages.length) return "The syllabus is still being read. Try again in a moment.";
+    if (s.status !== "ready") return "The syllabus is still being read. Try again in a moment.";
+    if (s.vision_pages.length) return "Some syllabus pages could not be read today. Paste the syllabus as text instead.";
     sources.push(s);
   }
   return sources;

@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { recordServerTokenUsage } from "@/lib/server-auth";
-import { getOwnedSource, processStep, publicSource } from "@/lib/sources/server";
+import { getOwnedSource, processStep, publicSource, SYLLABUS_VISION_DAILY_TOKENS, syllabusVisionSpentToday } from "@/lib/sources/server";
 import { json, sourceAuth } from "@/lib/sources/route-auth";
 import { VISION_PAGES_PER_CALL, VISION_TOKENS_PER_PAGE } from "@/lib/sources/vision";
 
@@ -22,6 +22,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   let allowVision = source.kind === "syllabus";
   let budgetNote: string | null = null;
+  if (allowVision && source.vision_pages.length) {
+    // Syllabus photos are read before any roadmap pays: a daily allowance per account
+    if ((await syllabusVisionSpentToday(admin, user.id)) >= SYLLABUS_VISION_DAILY_TOKENS) {
+      allowVision = false;
+      budgetNote = "You've had a lot of syllabus pages read today. Paste the syllabus as text, or try again tomorrow.";
+    }
+  }
   if (source.kind === "material" && source.roadmap_id && source.vision_pages.length) {
     const { data: rm } = await supabase
       .from("roadmaps")

@@ -26,6 +26,20 @@ import type { OutlineEntry, SourceChunk } from "./types";
 import { pdfPageImages, photoPart, transcribeImages, VISION_PAGES_PER_CALL } from "./vision";
 
 export const SOURCES_BUCKET = "learning-sources";
+/** AI tokens an account may spend reading syllabus photos and scans in a day (about 40 pages) */
+export const SYLLABUS_VISION_DAILY_TOKENS = 72_000;
+
+/** AI tokens spent on syllabus pages in the last 24 hours (they are read before any roadmap budget exists) */
+export async function syllabusVisionSpentToday(admin: SupabaseClient, userId: string): Promise<number> {
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { data } = await admin
+    .from("learning_sources")
+    .select("ai_tokens_spent")
+    .eq("user_id", userId)
+    .eq("kind", "syllabus")
+    .gte("created_at", since);
+  return (data ?? []).reduce((n, r) => n + Number(r.ai_tokens_spent ?? 0), 0);
+}
 /** PDF pages read for text in one request (well inside the 60 s limit) */
 const PDF_PAGES_PER_PASS = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -276,7 +290,8 @@ export async function processStep(
   const fromStatus = s.status;
   const { data: claimed } = await admin
     .from("learning_sources")
-    .update({ status: "extracting", updated_at: new Date().toISOString() })
+    // A ready source stays ready while its scanned pages are read, so lessons keep finding its text
+    .update({ status: fromStatus === "ready" ? "ready" : "extracting", updated_at: new Date().toISOString() })
     .eq("id", s.id)
     .eq("user_id", s.user_id)
     .eq("status", fromStatus)
@@ -360,7 +375,7 @@ export async function processStep(
       vision_pages: remaining,
       notes: [...new Set(notes)].slice(0, 12),
       ai_tokens_spent: cur.ai_tokens_spent + spent,
-      status: remaining.length ? "extracting" : "ready",
+      status: remaining.length && fromStatus !== "ready" ? "extracting" : "ready",
     });
     // Syllabus photos are not kept once read
     if (!remaining.length && cur.kind === "syllabus" && cur.input_type === "image") await deleteSourceFile(admin, cur);
