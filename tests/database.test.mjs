@@ -61,7 +61,7 @@ test("free roadmap: one per user, 7 days, 50k tokens", async () => {
   const u = await newUser();
   await as("authenticated", u);
   const first = await insertRoadmap(u);
-  assert.equal(first.token_budget, 50000);
+  assert.equal(first.token_budget, 25000);
   assert.equal(first.is_free_trial, true);
   assert.match((await insertRoadmap(u)).error, /PAYMENT_REQUIRED/);
   await db.query("delete from roadmaps where user_id = $1", [u]);

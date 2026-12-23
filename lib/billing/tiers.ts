@@ -44,7 +44,7 @@ export const ROADMAP_TIERS: Record<PaidRoadmapTier, RoadmapTierConfig> = {
 };
 
 /** Allowance of the one free roadmap. Also enforced by protect_roadmap_billing_columns() in the database. */
-export const FREE_ROADMAP_TOKEN_BUDGET = 50_000;
+export const FREE_ROADMAP_TOKEN_BUDGET = 25_000;
 /** Longest free roadmap, matching Sprint's recommended length */
 export const FREE_ROADMAP_MAX_DAYS = 7;
 
