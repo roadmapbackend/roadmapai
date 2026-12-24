@@ -6,7 +6,7 @@ export async function middleware(request: NextRequest) {
     return await updateSession(request);
   } catch {
     const p = request.nextUrl.pathname;
-    if (p.startsWith("/workspace") || p.startsWith("/billing") || p.startsWith("/classroom")) {
+    if (p.startsWith("/workspace") || p.startsWith("/billing") || p.startsWith("/classroom") || p.startsWith("/admin")) {
       const url = request.nextUrl.clone();
       url.pathname = "/login";
       url.searchParams.set("redirectedFrom", p + request.nextUrl.search);

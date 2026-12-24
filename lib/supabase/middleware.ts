@@ -57,7 +57,8 @@ export async function updateSession(request: NextRequest) {
     const isProtectedRoute =
       request.nextUrl.pathname.startsWith("/workspace") ||
       request.nextUrl.pathname.startsWith("/billing") ||
-      request.nextUrl.pathname.startsWith("/classroom");
+      request.nextUrl.pathname.startsWith("/classroom") ||
+      request.nextUrl.pathname.startsWith("/admin");
 
     if (!user && isProtectedRoute) {
       const url = request.nextUrl.clone();

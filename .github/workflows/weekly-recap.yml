@@ -1,0 +1,37 @@
+name: Weekly admin recap
+
+# Every Monday 03:30 UTC (09:00 India time). Run it by hand from the Actions tab to test.
+on:
+  schedule:
+    - cron: "30 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test copy (doesn't count as this week's recap)"
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask the app to send the recap
+        env:
+          RECAP_URL: ${{ secrets.RECAP_URL }}
+          RECAP_CRON_SECRET: ${{ secrets.RECAP_CRON_SECRET }}
+          TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.test }}
+        run: |
+          if [ -z "$RECAP_URL" ] || [ -z "$RECAP_CRON_SECRET" ]; then
+            echo "Set the RECAP_URL and RECAP_CRON_SECRET repository secrets first." >&2
+            exit 1
+          fi
+          if [ "$TEST" = "true" ]; then BODY='{"test":true}'; else BODY='{}'; fi
+          curl --fail-with-body --silent --show-error --max-time 90 --retry 2 --retry-delay 20 --retry-all-errors \
+            -X POST "$RECAP_URL" \
+            -H "Authorization: Bearer $RECAP_CRON_SECRET" \
+            -H "Content-Type: application/json" \
+            --data "$BODY"
+          echo
