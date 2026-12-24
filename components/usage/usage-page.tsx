@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { GPayCheckoutSheet } from "@/components/billing/gpay-checkout-sheet";
+import { UnlockModesSection } from "@/components/billing/unlock-modes-section";
 import { startPath } from "@/components/create-roadmap-dialog";
 import { ORDERED_PAID_TIERS, ROADMAP_TIERS, type PaidRoadmapTier } from "@/lib/billing/tiers";
 import { PathStop } from "@/components/path";
@@ -64,6 +65,7 @@ export function UsagePage() {
   const [topupTarget, setTopupTarget] = useState<RoadmapBudgetRow | null>(null);
   const [buyTier, setBuyTier] = useState<PaidRoadmapTier | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [unlockOpen, setUnlockOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -109,6 +111,29 @@ export function UsagePage() {
     }
   }, [overview]);
 
+  // Opened from a locked mode in the Start dialog (?unlock=modes): expand the unlock panel and bring it into view
+  useEffect(() => {
+    if (!overview) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("unlock") !== "modes") return;
+    window.history.replaceState({}, "", "/billing");
+    const timer = window.setTimeout(() => {
+      setUnlockOpen(true);
+      document.getElementById("unlock-modes")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [overview]);
+
+  // Same request from the Start dialog while already on this page
+  useEffect(() => {
+    const openUnlock = () => {
+      setUnlockOpen(true);
+      document.getElementById("unlock-modes")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    window.addEventListener("open-unlock-modes", openUnlock);
+    return () => window.removeEventListener("open-unlock-modes", openUnlock);
+  }, []);
+
   return (
     <div className="min-h-screen bg-background text-foreground font-sans overflow-x-clip transition-colors duration-200">
       <main className="mx-auto max-w-4xl px-6 pb-24 pt-44 sm:px-10 sm:pt-48">
@@ -138,6 +163,20 @@ export function UsagePage() {
           </p>
         ) : (
           <>
+            <UnlockModesSection
+              open={unlockOpen}
+              onOpenChange={setUnlockOpen}
+              billingExempt={overview.billingExempt === true}
+              unusedPaidTier={(overview.unusedPaidOrder?.tier as PaidRoadmapTier | undefined) ?? null}
+              onPaid={(paid) => {
+                setBanner(
+                  `Payment confirmed — your ${ROADMAP_TIERS[paid.tier]?.name || paid.tier} pass (${number.format(paid.tokenBudget)} tokens) unlocks syllabus & materials modes. Press Start and choose one under "Plan from".`
+                );
+                window.dispatchEvent(new CustomEvent("roadmap-tokens-updated"));
+                void load();
+              }}
+            />
+
             <PathStop title="First roadmap & tiers">
               <div className="mb-6 rounded-2xl border border-border bg-card/60 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">

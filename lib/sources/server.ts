@@ -455,6 +455,31 @@ export interface RoadmapSources {
  * Checks the files chosen for a new roadmap (owned, not in another roadmap, read, right kind, within the tier)
  * and builds the planner's items. Used by both planning and provisioning, so neither trusts the browser.
  */
+export const MODES_NEED_PASS: RoadmapSourcesError = {
+  status: 402,
+  code: "MODES_NEED_PASS",
+  error: "Learning from your syllabus or your own materials needs a paid roadmap pass. Unlock it on the billing page.",
+};
+
+/**
+ * Whether this account may upload or read sources before a roadmap exists: a test account, or one
+ * holding a paid pass it hasn't used yet. Free accounts get general mode only.
+ */
+export async function hasSourceModesAccess(admin: SupabaseClient, userId: string): Promise<boolean> {
+  const [{ data: profile }, { data: order }] = await Promise.all([
+    admin.from("profiles").select("billing_exempt").eq("id", userId).maybeSingle(),
+    admin
+      .from("roadmap_orders")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("purpose", "new_roadmap")
+      .eq("status", "paid")
+      .limit(1)
+      .maybeSingle(),
+  ]);
+  return profile?.billing_exempt === true || Boolean(order);
+}
+
 export async function loadRoadmapSources(
   admin: SupabaseClient,
   userId: string,
@@ -463,6 +488,8 @@ export async function loadRoadmapSources(
   tier: RoadmapTier
 ): Promise<RoadmapSources | RoadmapSourcesError | null> {
   if (mode === "general") return null;
+  // Syllabus and materials modes are paid features: a free starter roadmap is general only
+  if (tier === "free_trial") return MODES_NEED_PASS;
   const ids = Array.isArray(rawIds) ? rawIds.filter(isUuid) : [];
   if (!ids.length || ids.length !== (rawIds as unknown[]).length || new Set(ids).size !== ids.length || ids.length > 10) {
     return { status: 400, code: "SOURCES_INVALID", error: "Choose the files for this roadmap again." };

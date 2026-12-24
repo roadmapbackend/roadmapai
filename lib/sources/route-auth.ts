@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireAuthAndQuota, type AiEventType } from "@/lib/server-auth";
+import { hasSourceModesAccess, MODES_NEED_PASS } from "@/lib/sources/server";
 
 type Ok = { ok: true; supabase: Awaited<ReturnType<typeof import("@/lib/supabase/server").createClient>>; user: User; admin: SupabaseClient };
 
@@ -20,4 +21,10 @@ export const noStore = { "Cache-Control": "private, no-store" };
 
 export function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: noStore });
+}
+
+/** 402 for a free account: uploads and syllabus reading are part of the paid modes */
+export async function requireSourceModes(admin: SupabaseClient, userId: string): Promise<NextResponse | null> {
+  if (await hasSourceModesAccess(admin, userId)) return null;
+  return json({ error: MODES_NEED_PASS.error, code: MODES_NEED_PASS.code }, MODES_NEED_PASS.status);
 }

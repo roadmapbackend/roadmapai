@@ -19,7 +19,7 @@ import {
   publicSource,
   SOURCES_BUCKET,
 } from "@/lib/sources/server";
-import { json, sourceAuth } from "@/lib/sources/route-auth";
+import { json, requireSourceModes, sourceAuth } from "@/lib/sources/route-auth";
 
 export const maxDuration = 20;
 
@@ -41,6 +41,8 @@ export async function POST(req: NextRequest) {
   const auth = await sourceAuth(req, "source_upload");
   if (!auth.ok) return auth.response;
   const { admin, user } = auth;
+  const locked = await requireSourceModes(admin, user.id);
+  if (locked) return locked;
 
   const kind: SourceKind | null = body.kind === "syllabus" || body.kind === "material" ? body.kind : null;
   if (!kind) return json({ error: "Choose whether this is a syllabus or study material." }, 400);

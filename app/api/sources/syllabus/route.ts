@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { cleanDeep } from "@/lib/security/content-clean";
 import { recordServerTokenUsage } from "@/lib/server-auth";
 import { getOwnedSource, isUuid, saveSyllabusItems, type SourceRow } from "@/lib/sources/server";
-import { json, sourceAuth } from "@/lib/sources/route-auth";
+import { json, requireSourceModes, sourceAuth } from "@/lib/sources/route-auth";
 import { MAX_SYLLABUS_CHARS, parseSyllabus, validateEditedItems } from "@/lib/sources/syllabus";
 import { MAX_SYLLABUS_IMAGES } from "@/lib/sources/limits";
 
@@ -47,6 +47,8 @@ export async function POST(req: NextRequest) {
   const auth = await sourceAuth(req, "syllabus_parse");
   if (!auth.ok) return auth.response;
   const { admin, user, supabase } = auth;
+  const locked = await requireSourceModes(admin, user.id);
+  if (locked) return locked;
 
   const sources = await loadSyllabusSources(admin, user.id, body.sourceIds);
   if (typeof sources === "string") return json({ error: sources }, 400);
@@ -94,6 +96,8 @@ export async function PUT(req: NextRequest) {
   const auth = await sourceAuth(req, "source_upload");
   if (!auth.ok) return auth.response;
   const { admin, user } = auth;
+  const locked = await requireSourceModes(admin, user.id);
+  if (locked) return locked;
 
   const source = isUuid(body.sourceId) ? await getOwnedSource(admin, user.id, body.sourceId) : null;
   if (!source || source.kind !== "syllabus") return json({ error: "Syllabus not found." }, 404);

@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { recordServerTokenUsage } from "@/lib/server-auth";
 import { getOwnedSource, processStep, publicSource, SYLLABUS_VISION_DAILY_TOKENS, syllabusVisionSpentToday } from "@/lib/sources/server";
-import { json, sourceAuth } from "@/lib/sources/route-auth";
+import { json, requireSourceModes, sourceAuth } from "@/lib/sources/route-auth";
 import { VISION_PAGES_PER_CALL, VISION_TOKENS_PER_PAGE } from "@/lib/sources/vision";
 
 export const maxDuration = 60;
@@ -19,6 +19,11 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   const source = await getOwnedSource(admin, user.id, id);
   if (!source) return json({ error: "File not found." }, 404);
+  // Files already in a roadmap were paid for with it; loose files need a pass to be read
+  if (!source.roadmap_id) {
+    const locked = await requireSourceModes(admin, user.id);
+    if (locked) return locked;
+  }
 
   let allowVision = source.kind === "syllabus";
   let budgetNote: string | null = null;

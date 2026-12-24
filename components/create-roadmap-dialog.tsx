@@ -452,7 +452,17 @@ export function CreateRoadmapDialog() {
               </div>
             )}
 
-            <SourceModePanel days={days} hours={hours} onChange={onSourcesChange} />
+            <SourceModePanel
+              days={days}
+              hours={hours}
+              onChange={onSourcesChange}
+              locked={!billingExempt && !unusedPaidOrder}
+              onUnlock={() => {
+                setOpen(false);
+                if (window.location.pathname === "/billing") window.dispatchEvent(new CustomEvent("open-unlock-modes"));
+                else transitionTo("/billing?unlock=modes");
+              }}
+            />
 
             <label className="block">
               <span className="mb-1.5 block font-medium">Subject</span>

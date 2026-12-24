@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { AlertTriangle, BookOpen, Check, Layers, Loader2, Plus, Trash2, X } from "@/components/ui/icons";
+import { AlertTriangle, BookOpen, Check, Layers, Loader2, Lock, Plus, Trash2, X } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
 import { ORDERED_PAID_TIERS, type PaidRoadmapTier } from "@/lib/billing/tiers";
 import { MAX_SYLLABUS_IMAGES, SOURCE_TIER_LIMITS, type SourceMode } from "@/lib/sources/limits";
@@ -60,12 +60,19 @@ export function SourceModePanel({
   days,
   hours,
   onChange,
+  locked = false,
+  onUnlock,
 }: {
   days: number;
   hours: number;
   onChange: (s: SourceSelection) => void;
+  /** Free accounts: syllabus and materials are shown greyed out and lead to the billing page */
+  locked?: boolean;
+  onUnlock?: () => void;
 }) {
-  const [mode, setMode] = useState<SourceMode>("general");
+  const [chosenMode, setMode] = useState<SourceMode>("general");
+  // A locked account always plans in general mode, even if a pass ran out after a mode was picked
+  const mode: SourceMode = locked ? "general" : chosenMode;
   const [materials, setMaterials] = useState<SourceView[]>([]);
   const [syllabusFiles, setSyllabusFiles] = useState<SourceView[]>([]);
   const [pasteMode, setPasteMode] = useState(true);
@@ -266,26 +273,49 @@ export function SourceModePanel({
       <div>
         <span className="mb-1.5 block font-medium">Plan from</span>
         <div role="radiogroup" aria-label="Plan from" className="grid grid-cols-3 gap-1.5">
-          {MODES.map((m) => (
-            <button
-              key={m.value}
-              type="button"
-              role="radio"
-              aria-checked={mode === m.value}
-              onClick={() => {
-                setMode(m.value);
-                setError(null);
-              }}
-              className={cn(
-                "cursor-pointer rounded-xl border px-2 py-2 text-left transition-colors",
-                mode === m.value ? "border-orange-500/70 bg-orange-500/[0.08]" : "border-border hover:border-orange-500/40"
-              )}
-            >
-              <span className="block text-xs font-semibold">{m.label}</span>
-              <span className="block text-[11px] leading-4 text-muted-foreground">{m.hint}</span>
-            </button>
-          ))}
+          {MODES.map((m) => {
+            const isLocked = locked && m.value !== "general";
+            return (
+              <button
+                key={m.value}
+                type="button"
+                role="radio"
+                aria-checked={mode === m.value}
+                aria-disabled={isLocked || undefined}
+                aria-label={isLocked ? `${m.label}: paid feature, opens the billing page to unlock` : undefined}
+                title={isLocked ? "Paid feature. Click to unlock it on the billing page." : undefined}
+                onClick={() => {
+                  if (isLocked) {
+                    onUnlock?.();
+                    return;
+                  }
+                  setMode(m.value);
+                  setError(null);
+                }}
+                className={cn(
+                  "relative cursor-pointer rounded-xl border px-2 py-2 text-left transition-colors",
+                  isLocked
+                    ? "border-dashed border-border bg-muted/40 opacity-55 grayscale hover:opacity-80"
+                    : mode === m.value
+                    ? "border-orange-500/70 bg-orange-500/[0.08]"
+                    : "border-border hover:border-orange-500/40"
+                )}
+              >
+                {isLocked && <Lock className="absolute right-1.5 top-1.5 size-3 text-muted-foreground" aria-hidden="true" />}
+                <span className={cn("block text-xs font-semibold", isLocked && "pr-3.5 text-muted-foreground")}>{m.label}</span>
+                <span className="block text-[11px] leading-4 text-muted-foreground">{isLocked ? "Paid · tap to unlock" : m.hint}</span>
+              </button>
+            );
+          })}
         </div>
+        {locked && (
+          <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
+            Free roadmaps use general teaching.{" "}
+            <button type="button" onClick={() => onUnlock?.()} className="cursor-pointer font-medium text-orange-600 underline underline-offset-2 dark:text-orange-400">
+              Unlock syllabus &amp; materials
+            </button>
+          </p>
+        )}
       </div>
 
       {mode !== "general" && (
